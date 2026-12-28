@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+APPDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+export PATH="$APPDIR/usr/bin:$PATH"
+
+case "${1:-}" in
+  daemon|clip|toggle|status|open|help|-h|--help|-V|--version)
+    exec "$APPDIR/usr/bin/trophy" "$@"
+    ;;
+  *)
+    exec "$APPDIR/usr/bin/trophy-ui" "$@"
+    ;;
+esac

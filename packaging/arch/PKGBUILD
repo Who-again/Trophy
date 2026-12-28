@@ -1,0 +1,44 @@
+# Maintainer: Trophy contributors
+pkgname=trophy-clipper
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Lightweight Linux-first game clip recorder and library manager"
+arch=('x86_64')
+license=('GPL-3.0-only')
+depends=(
+  'gpu-screen-recorder'
+  'ffmpeg'
+  'gstreamer'
+  'gst-plugins-base'
+  'gst-plugins-good'
+  'gst-libav'
+  'pipewire'
+  'pipewire-pulse'
+  'wl-clipboard'
+  'libnotify'
+  'vulkan-icd-loader'
+  'wayland'
+  'libxkbcommon'
+)
+optdepends=(
+  'hyprland: global keybind registration and active game detection'
+)
+makedepends=('cargo' 'rust' 'pkgconf')
+options=('!lto')
+
+build() {
+  cd "$startdir/../.."
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --locked --workspace
+}
+
+package() {
+  cd "$startdir/../.."
+  install -Dm755 "$srcdir/target/release/trophy" "$pkgdir/usr/bin/trophy"
+  install -Dm755 "$srcdir/target/release/trophy-ui" "$pkgdir/usr/bin/trophy-ui"
+  install -Dm644 packaging/trophy.desktop "$pkgdir/usr/share/applications/trophy.desktop"
+  install -Dm644 packaging/trophy.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/trophy.svg"
+  install -Dm644 packaging/trophy.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/trophy.png"
+  install -Dm644 packaging/trophy-daemon.service "$pkgdir/usr/lib/systemd/user/trophy-daemon.service"
+}

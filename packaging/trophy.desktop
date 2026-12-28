@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Trophy
+GenericName=Game Clip Recorder
+Comment=Lightweight Linux-first game clip recorder and library manager
+Exec=trophy-ui
+Icon=trophy
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+StartupWMClass=trophy
+Keywords=clip;replay;screen;recorder;medal;gaming;

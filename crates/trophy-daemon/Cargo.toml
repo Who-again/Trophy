@@ -1,0 +1,22 @@
+[package]
+name = "trophy-daemon"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+
+[[bin]]
+name = "trophy"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap = { version = "4", features = ["derive"] }
+ksni = { version = "0.4.0", features = ["tokio"] }
+libc.workspace = true
+serde.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "signal", "sync", "time"] }
+trophy-core = { path = "../trophy-core" }
+
+[dev-dependencies]
+rusqlite.workspace = true
+tempfile.workspace = true

@@ -1,0 +1,2583 @@
+use std::path::PathBuf;
+
+use gpui::{
+    container_query, deferred, div, prelude::*, px, AnyElement, Context, FontWeight, KeyDownEvent,
+    Modifiers, MouseButton, Window,
+};
+use trophy_core::encoder_probe::{self, EncoderAvailability};
+use trophy_core::hyprland::parse_keybind;
+use trophy_core::ipc::DaemonRequest;
+use trophy_core::models::{CompressionPreset, Encoder, Resolution};
+use trophy_core::paths::expand_tilde;
+use trophy_core::pipewire::{self, AudioDevice};
+
+use crate::app::{
+    apply_text_backspace, apply_text_delete, apply_text_insert, apply_text_select_all,
+    format_keybind_parts, status_banner_style, BannerKind, StatusBanner, TrophyApp,
+};
+use crate::theme;
+use crate::views::library::render_banner;
+use crate::views::sidebar::encoder_display_name;
+
+const REPLAY_LENGTH_OPTIONS: [u32; 4] = [15, 30, 60, 120];
+const FPS_OPTIONS: [u32; 3] = [30, 60, 120];
+const RESOLUTION_OPTIONS: [(Resolution, &str); 3] = [
+    (Resolution::MonitorDefault, "Monitor Default"),
+    (Resolution::Res1080p, "1920×1080"),
+    (Resolution::Res720p, "1280×720"),
+];
+const ALL_ENCODERS: [Encoder; 4] = [
+    Encoder::NvencH264,
+    Encoder::NvencHevc,
+    Encoder::NvencAv1,
+    Encoder::X264,
+];
+const PRESET_OPTIONS: [(CompressionPreset, &str); 3] = [
+    (CompressionPreset::Fast, "Fast"),
+    (CompressionPreset::Balanced, "Balanced"),
+    (CompressionPreset::Compact, "Compact"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsDropdown {
+    Resolution,
+    Fps,
+    Encoder,
+    DesktopAudio,
+    MicAudio,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeybindTarget {
+    SaveClip,
+    ToggleReplay,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsInputField {
+    ClipsDir,
+    MaxStorageGb,
+    MaxAgeDays,
+}
+
+#[derive(Default)]
+pub struct SettingsViewState {
+    pub encoders: Vec<EncoderAvailability>,
+    pub desktop_sinks: Vec<AudioDevice>,
+    pub mic_sources: Vec<AudioDevice>,
+    pub hardware_loaded: bool,
+    pub hardware_loading: bool,
+    pub audio_probe_error: Option<String>,
+    pub open_dropdown: Option<SettingsDropdown>,
+    pub capturing_keybind: Option<KeybindTarget>,
+    pub keybind_error: Option<String>,
+    pub focused_input: Option<SettingsInputField>,
+    pub input_selected_all: bool,
+    pub clips_dir_draft: String,
+    pub clips_dir_dirty: bool,
+    pub max_gb_draft: String,
+    pub max_days_draft: String,
+    pub browse_busy: bool,
+    pub save_error: Option<String>,
+}
+
+impl SettingsViewState {
+    pub fn sync_drafts_from_settings(&mut self, settings: &trophy_core::models::AppSettings) {
+        if self.focused_input != Some(SettingsInputField::ClipsDir) && !self.clips_dir_dirty {
+            self.clips_dir_draft = settings.clips_dir.clone();
+        }
+        if self.focused_input != Some(SettingsInputField::MaxStorageGb) {
+            self.max_gb_draft = settings.max_unsaved_gb.to_string();
+        }
+        if self.focused_input != Some(SettingsInputField::MaxAgeDays) {
+            self.max_days_draft = settings.max_unsaved_days.to_string();
+        }
+    }
+
+    pub fn encoder_availability(&self, encoder: Encoder) -> Option<&EncoderAvailability> {
+        self.encoders.iter().find(|entry| entry.encoder == encoder)
+    }
+
+    fn draft_mut(&mut self, field: SettingsInputField) -> &mut String {
+        match field {
+            SettingsInputField::ClipsDir => &mut self.clips_dir_draft,
+            SettingsInputField::MaxStorageGb => &mut self.max_gb_draft,
+            SettingsInputField::MaxAgeDays => &mut self.max_days_draft,
+        }
+    }
+}
+
+/// Converts a GPUI key event's modifiers and key string into a canonical combo string
+/// accepted by `trophy_core::hyprland::parse_keybind`.
+///
+/// Returns `None` for empty keys, lock keys, or modifier-only presses.
+pub fn format_captured_keystroke(modifiers: &Modifiers, key: &str) -> Option<String> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() || is_non_bindable_key(trimmed) {
+        return None;
+    }
+
+    let key_token = if trimmed == "+" { "plus" } else { trimmed };
+
+    let mut parts = Vec::with_capacity(5);
+    if modifiers.platform {
+        parts.push("Super");
+    }
+    if modifiers.control {
+        parts.push("Ctrl");
+    }
+    if modifiers.alt {
+        parts.push("Alt");
+    }
+    if modifiers.shift {
+        parts.push("Shift");
+    }
+    parts.push(key_token);
+
+    let candidate = parts.join("+");
+    parse_keybind(&candidate)
+        .ok()
+        .map(|kb| kb.format_display())
+}
+
+fn is_non_bindable_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    if lower.starts_with("dead_") {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "ctrl"
+            | "control"
+            | "lctrl"
+            | "rctrl"
+            | "control_l"
+            | "control_r"
+            | "shift"
+            | "lshift"
+            | "rshift"
+            | "shift_l"
+            | "shift_r"
+            | "shift_lock"
+            | "alt"
+            | "lalt"
+            | "ralt"
+            | "alt_l"
+            | "alt_r"
+            | "meta"
+            | "meta_l"
+            | "meta_r"
+            | "super"
+            | "super_l"
+            | "super_r"
+            | "hyper_l"
+            | "hyper_r"
+            | "platform"
+            | "win"
+            | "windows"
+            | "cmd"
+            | "mod1"
+            | "mod2"
+            | "mod3"
+            | "mod4"
+            | "mod5"
+            | "iso_level3_shift"
+            | "iso_level5_shift"
+            | "iso_next_group"
+            | "iso_prev_group"
+            | "mode_switch"
+            | "caps_lock"
+            | "capslock"
+            | "num_lock"
+            | "numlock"
+            | "scroll_lock"
+            | "scrolllock"
+            | "fn"
+            | "function"
+    )
+}
+
+pub fn on_enter_settings(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
+    app.settings_state.open_dropdown = None;
+    app.settings_state.capturing_keybind = None;
+    app.settings_state.keybind_error = None;
+    app.settings_state.focused_input = None;
+    app.settings_state.input_selected_all = false;
+    app.settings_state.clips_dir_dirty = false;
+    app.settings_state.sync_drafts_from_settings(&app.settings);
+
+    if !app.settings_state.hardware_loaded && !app.settings_state.hardware_loading {
+        refresh_hardware_info(app, cx);
+    }
+}
+
+pub fn on_leave_settings(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
+    app.settings_state.open_dropdown = None;
+    app.settings_state.capturing_keybind = None;
+    app.settings_state.focused_input = None;
+    app.settings_state.input_selected_all = false;
+    commit_all_drafts(app, cx);
+}
+
+pub fn commit_drafts_on_close(app: &mut TrophyApp) {
+    let mut changed = false;
+    if app.settings_state.clips_dir_dirty {
+        let trimmed = app.settings_state.clips_dir_draft.trim();
+        if !trimmed.is_empty() && trimmed != app.settings.clips_dir {
+            app.settings.clips_dir = trimmed.to_string();
+            changed = true;
+        }
+        app.settings_state.clips_dir_dirty = false;
+    }
+    if let Ok(gb) = app.settings_state.max_gb_draft.trim().parse::<u64>() {
+        if gb != app.settings.max_unsaved_gb {
+            app.settings.max_unsaved_gb = gb;
+            changed = true;
+        }
+    }
+    if let Ok(days) = app.settings_state.max_days_draft.trim().parse::<u32>() {
+        if days != app.settings.max_unsaved_days {
+            app.settings.max_unsaved_days = days;
+            changed = true;
+        }
+    }
+    if changed && app.db.save_settings(&app.settings).is_ok() {
+        if let Some(client) = app.daemon.as_ref() {
+            let _ = client.send(DaemonRequest::ReloadSettings);
+        }
+    }
+}
+
+pub fn refresh_hardware_info(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
+    if app.settings_state.hardware_loading {
+        return;
+    }
+    app.settings_state.hardware_loading = true;
+    app.settings_state.audio_probe_error = None;
+    cx.notify();
+
+    let bg = cx.background_executor().clone();
+    cx.spawn(async move |this, cx| {
+        let (encoders, sinks_res, sources_res) = bg
+            .spawn(async move {
+                let encoders = encoder_probe::probe_available_encoders();
+                let sinks = pipewire::list_desktop_sinks();
+                let sources = pipewire::list_mic_sources();
+                (encoders, sinks, sources)
+            })
+            .await;
+
+        let _ = this.update(cx, |app, cx| {
+            app.settings_state.encoders = encoders;
+            let mut errors = Vec::new();
+            match sinks_res {
+                Ok(sinks) => app.settings_state.desktop_sinks = sinks,
+                Err(err) => {
+                    app.settings_state.desktop_sinks.clear();
+                    errors.push(format!("sinks: {err}"));
+                }
+            }
+            match sources_res {
+                Ok(sources) => app.settings_state.mic_sources = sources,
+                Err(err) => {
+                    app.settings_state.mic_sources.clear();
+                    errors.push(format!("sources: {err}"));
+                }
+            }
+            app.settings_state.audio_probe_error = if errors.is_empty() {
+                None
+            } else {
+                Some(format!("Audio device discovery failed ({})", errors.join("; ")))
+            };
+            app.settings_state.hardware_loaded = true;
+            app.settings_state.hardware_loading = false;
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn persist_settings(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
+    match app.db.save_settings(&app.settings) {
+        Ok(()) => {
+            app.settings_state.save_error = None;
+            app.send_daemon_request(DaemonRequest::ReloadSettings, cx);
+        }
+        Err(err) => {
+            let msg = format!("Failed to save settings: {err}");
+            app.settings_state.save_error = Some(msg.clone());
+            app.status_banner = Some(StatusBanner::error(msg));
+        }
+    }
+    cx.notify();
+}
+
+fn commit_input_field(
+    app: &mut TrophyApp,
+    field: SettingsInputField,
+    cx: &mut Context<TrophyApp>,
+) {
+    match field {
+        SettingsInputField::ClipsDir => {
+            let trimmed = app.settings_state.clips_dir_draft.trim().to_string();
+            if trimmed.is_empty() {
+                app.settings_state.clips_dir_draft = app.settings.clips_dir.clone();
+                app.settings_state.clips_dir_dirty = false;
+                cx.notify();
+                return;
+            }
+            let changed = trimmed != app.settings.clips_dir;
+            app.settings_state.clips_dir_draft = trimmed.clone();
+            app.settings_state.clips_dir_dirty = false;
+            if changed {
+                app.settings.clips_dir = trimmed;
+                persist_settings(app, cx);
+            } else {
+                cx.notify();
+            }
+        }
+        SettingsInputField::MaxStorageGb => {
+            let raw = app.settings_state.max_gb_draft.trim().to_string();
+            let parsed = if raw.is_empty() {
+                Some(0)
+            } else {
+                raw.parse::<u64>().ok()
+            };
+            match parsed {
+                Some(val) => {
+                    app.settings_state.max_gb_draft = val.to_string();
+                    if val != app.settings.max_unsaved_gb {
+                        app.settings.max_unsaved_gb = val;
+                        persist_settings(app, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+                None => {
+                    app.settings_state.max_gb_draft = app.settings.max_unsaved_gb.to_string();
+                    cx.notify();
+                }
+            }
+        }
+        SettingsInputField::MaxAgeDays => {
+            let raw = app.settings_state.max_days_draft.trim().to_string();
+            let parsed = if raw.is_empty() {
+                Some(0)
+            } else {
+                raw.parse::<u32>().ok()
+            };
+            match parsed {
+                Some(val) => {
+                    app.settings_state.max_days_draft = val.to_string();
+                    if val != app.settings.max_unsaved_days {
+                        app.settings.max_unsaved_days = val;
+                        persist_settings(app, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+                None => {
+                    app.settings_state.max_days_draft = app.settings.max_unsaved_days.to_string();
+                    cx.notify();
+                }
+            }
+        }
+    }
+}
+
+fn commit_all_drafts(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
+    let mut changed = false;
+    if app.settings_state.clips_dir_dirty {
+        let trimmed = app.settings_state.clips_dir_draft.trim().to_string();
+        if !trimmed.is_empty() && trimmed != app.settings.clips_dir {
+            app.settings.clips_dir = trimmed.clone();
+            app.settings_state.clips_dir_draft = trimmed;
+            changed = true;
+        } else {
+            app.settings_state.clips_dir_draft = app.settings.clips_dir.clone();
+        }
+        app.settings_state.clips_dir_dirty = false;
+    }
+    if let Ok(gb) = app.settings_state.max_gb_draft.trim().parse::<u64>() {
+        if gb != app.settings.max_unsaved_gb {
+            app.settings.max_unsaved_gb = gb;
+            changed = true;
+        }
+    } else {
+        app.settings_state.max_gb_draft = app.settings.max_unsaved_gb.to_string();
+    }
+    if let Ok(days) = app.settings_state.max_days_draft.trim().parse::<u32>() {
+        if days != app.settings.max_unsaved_days {
+            app.settings.max_unsaved_days = days;
+            changed = true;
+        }
+    } else {
+        app.settings_state.max_days_draft = app.settings.max_unsaved_days.to_string();
+    }
+    if changed {
+        persist_settings(app, cx);
+    }
+}
+
+/// Validates assigning `value` to `target` without colliding with the opposite keybind slot.
+///
+/// Empty/whitespace strings are allowed and returned as `""` (clearing the binding).
+pub fn validate_keybind_assignment(
+    target: KeybindTarget,
+    value: &str,
+    current_save: &str,
+    current_toggle: &str,
+) -> Result<String, String> {
+    if value.trim().is_empty() {
+        return Ok(String::new());
+    }
+
+    let parsed = parse_keybind(value)
+        .map_err(|err| format!("Invalid keybind: {err}"))?;
+    let (other_raw, other_label) = match target {
+        KeybindTarget::SaveClip => (current_toggle, "Toggle Replay On / Off"),
+        KeybindTarget::ToggleReplay => (current_save, "Save Replay Clip"),
+    };
+
+    if !other_raw.trim().is_empty() {
+        if let Ok(other_parsed) = parse_keybind(other_raw) {
+            if parsed == other_parsed {
+                return Err(format!(
+                    "{} is already assigned to {other_label}.",
+                    parsed.format_display()
+                ));
+            }
+        }
+    }
+
+    Ok(parsed.format_display())
+}
+
+fn set_keybind(app: &mut TrophyApp, target: KeybindTarget, value: String, cx: &mut Context<TrophyApp>) {
+    match validate_keybind_assignment(
+        target,
+        &value,
+        &app.settings.save_clip_keybind,
+        &app.settings.toggle_replay_keybind,
+    ) {
+        Ok(canonical) => {
+            match target {
+                KeybindTarget::SaveClip => app.settings.save_clip_keybind = canonical,
+                KeybindTarget::ToggleReplay => app.settings.toggle_replay_keybind = canonical,
+            }
+            app.settings_state.capturing_keybind = None;
+            app.settings_state.keybind_error = None;
+            persist_settings(app, cx);
+        }
+        Err(message) => {
+            app.settings_state.capturing_keybind = None;
+            app.settings_state.keybind_error = Some(message);
+            cx.notify();
+        }
+    }
+}
+
+fn open_clips_dir_picker(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
+    if app.settings_state.browse_busy {
+        return;
+    }
+    app.settings_state.browse_busy = true;
+    app.settings_state.open_dropdown = None;
+    let initial_dir: PathBuf = expand_tilde(&app.settings.clips_dir);
+    cx.notify();
+
+    let bg = cx.background_executor().clone();
+    cx.spawn(async move |this, cx| {
+        let picked = bg
+            .spawn(async move {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .ok()?;
+                rt.block_on(async move {
+                    let mut dialog = rfd::AsyncFileDialog::new().set_title("Select Clips Directory");
+                    if initial_dir.is_dir() {
+                        dialog = dialog.set_directory(&initial_dir);
+                    }
+                    dialog.pick_folder().await.map(|handle| handle.path().to_path_buf())
+                })
+            })
+            .await;
+
+        let _ = this.update(cx, |app, cx| {
+            app.settings_state.browse_busy = false;
+            if let Some(path) = picked {
+                let path_str = path.to_string_lossy().into_owned();
+                app.settings_state.clips_dir_draft = path_str.clone();
+                app.settings_state.clips_dir_dirty = false;
+                if app.settings.clips_dir != path_str {
+                    app.settings.clips_dir = path_str;
+                    persist_settings(app, cx);
+                    return;
+                }
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+pub fn handle_key_down(
+    app: &mut TrophyApp,
+    event: &KeyDownEvent,
+    cx: &mut Context<TrophyApp>,
+) -> bool {
+    let ks = &event.keystroke;
+
+    // 1. Keybind click-to-capture mode takes highest priority.
+    if let Some(target) = app.settings_state.capturing_keybind {
+        if ks.key == "escape" && !ks.modifiers.modified() {
+            app.settings_state.capturing_keybind = None;
+            app.settings_state.keybind_error = None;
+            cx.notify();
+            return true;
+        }
+        match format_captured_keystroke(&ks.modifiers, &ks.key) {
+            Some(combo) => {
+                set_keybind(app, target, combo, cx);
+            }
+            None => {
+                if !is_non_bindable_key(&ks.key) {
+                    app.settings_state.keybind_error = Some(
+                        "Unsupported key combination. Try e.g. Alt+F10 or Ctrl+Shift+F9.".to_string(),
+                    );
+                } else {
+                    app.settings_state.keybind_error =
+                        Some("Press a non-modifier key along with your modifiers.".to_string());
+                }
+                cx.notify();
+            }
+        }
+        return true;
+    }
+
+    // 2. Escape closes open dropdown menus.
+    if ks.key == "escape" && app.settings_state.open_dropdown.is_some() {
+        app.settings_state.open_dropdown = None;
+        cx.notify();
+        return true;
+    }
+
+    // 3. Focused text/numeric inputs.
+    let Some(field) = app.settings_state.focused_input else {
+        return false;
+    };
+
+    match ks.key.as_str() {
+        "escape" => {
+            app.settings_state.focused_input = None;
+            app.settings_state.input_selected_all = false;
+            match field {
+                SettingsInputField::ClipsDir => {
+                    app.settings_state.clips_dir_draft = app.settings.clips_dir.clone();
+                    app.settings_state.clips_dir_dirty = false;
+                }
+                SettingsInputField::MaxStorageGb => {
+                    app.settings_state.max_gb_draft = app.settings.max_unsaved_gb.to_string();
+                }
+                SettingsInputField::MaxAgeDays => {
+                    app.settings_state.max_days_draft = app.settings.max_unsaved_days.to_string();
+                }
+            }
+            cx.notify();
+        }
+        "enter" => {
+            app.settings_state.focused_input = None;
+            app.settings_state.input_selected_all = false;
+            commit_input_field(app, field, cx);
+        }
+        "a" if ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
+            let mut selected = app.settings_state.input_selected_all;
+            let non_empty = !app.settings_state.draft_mut(field).is_empty();
+            apply_text_select_all(if non_empty { "x" } else { "" }, &mut selected);
+            app.settings_state.input_selected_all = selected;
+            cx.notify();
+        }
+        "c" if ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
+            if app.settings_state.input_selected_all {
+                let text = app.settings_state.draft_mut(field).clone();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+        }
+        "x" if ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
+            if app.settings_state.input_selected_all {
+                let text = app.settings_state.draft_mut(field).clone();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                let mut selected = app.settings_state.input_selected_all;
+                if apply_text_backspace(app.settings_state.draft_mut(field), &mut selected)
+                    && field == SettingsInputField::ClipsDir
+                {
+                    app.settings_state.clips_dir_dirty = true;
+                }
+                app.settings_state.input_selected_all = selected;
+                cx.notify();
+            }
+        }
+        "left" | "right" | "home" | "end"
+            if !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform =>
+        {
+            if app.settings_state.input_selected_all {
+                app.settings_state.input_selected_all = false;
+                cx.notify();
+            }
+        }
+        "backspace" => {
+            let was_selected = app.settings_state.input_selected_all;
+            let mut selected = app.settings_state.input_selected_all;
+            let changed = apply_text_backspace(app.settings_state.draft_mut(field), &mut selected);
+            app.settings_state.input_selected_all = selected;
+            if changed && field == SettingsInputField::ClipsDir {
+                app.settings_state.clips_dir_dirty = true;
+            }
+            if changed || was_selected {
+                cx.notify();
+            }
+        }
+        "delete" => {
+            let was_selected = app.settings_state.input_selected_all;
+            let mut selected = app.settings_state.input_selected_all;
+            let changed = apply_text_delete(app.settings_state.draft_mut(field), &mut selected);
+            app.settings_state.input_selected_all = selected;
+            if changed && field == SettingsInputField::ClipsDir {
+                app.settings_state.clips_dir_dirty = true;
+            }
+            if changed || was_selected {
+                cx.notify();
+            }
+        }
+        "space" if field == SettingsInputField::ClipsDir
+            && !ks.modifiers.control
+            && !ks.modifiers.alt
+            && !ks.modifiers.platform =>
+        {
+            let mut selected = app.settings_state.input_selected_all;
+            apply_text_insert(&mut app.settings_state.clips_dir_draft, &mut selected, " ");
+            app.settings_state.input_selected_all = selected;
+            app.settings_state.clips_dir_dirty = true;
+            cx.notify();
+        }
+        "v" if ks.modifiers.control => {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let cleaned: String = if field == SettingsInputField::ClipsDir {
+                    text.replace(['\r', '\n'], "")
+                } else {
+                    text.chars().filter(|c| c.is_ascii_digit()).collect()
+                };
+                if !cleaned.is_empty() {
+                    if field == SettingsInputField::ClipsDir {
+                        let mut selected = app.settings_state.input_selected_all;
+                        apply_text_insert(
+                            &mut app.settings_state.clips_dir_draft,
+                            &mut selected,
+                            &cleaned,
+                        );
+                        app.settings_state.input_selected_all = selected;
+                        app.settings_state.clips_dir_dirty = true;
+                    } else {
+                        let mut selected = app.settings_state.input_selected_all;
+                        let draft = app.settings_state.draft_mut(field);
+                        if selected {
+                            draft.clear();
+                            selected = false;
+                        }
+                        let remaining = 6usize.saturating_sub(draft.len());
+                        if remaining > 0 {
+                            let slice: String = cleaned.chars().take(remaining).collect();
+                            draft.push_str(&slice);
+                        }
+                        app.settings_state.input_selected_all = selected;
+                    }
+                    cx.notify();
+                }
+            }
+        }
+        _ => {
+            if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
+                return false;
+            }
+            let raw_text = ks
+                .key_char
+                .as_deref()
+                .filter(|s| !s.is_empty() && s.chars().all(|c| !c.is_control()))
+                .or_else(|| (ks.key.len() == 1).then_some(ks.key.as_str()));
+            if let Some(ch) = raw_text {
+                if field == SettingsInputField::ClipsDir {
+                    let mut selected = app.settings_state.input_selected_all;
+                    apply_text_insert(&mut app.settings_state.clips_dir_draft, &mut selected, ch);
+                    app.settings_state.input_selected_all = selected;
+                    app.settings_state.clips_dir_dirty = true;
+                    cx.notify();
+                } else if ch.chars().all(|c| c.is_ascii_digit()) {
+                    let mut selected = app.settings_state.input_selected_all;
+                    let draft = app.settings_state.draft_mut(field);
+                    if selected {
+                        draft.clear();
+                        selected = false;
+                    }
+                    let remaining = 6usize.saturating_sub(draft.len());
+                    if remaining > 0 {
+                        let slice: String = ch.chars().take(remaining).collect();
+                        draft.push_str(&slice);
+                    }
+                    app.settings_state.input_selected_all = selected;
+                    cx.notify();
+                }
+            }
+        }
+    }
+    true
+}
+
+pub fn render_settings(
+    app: &TrophyApp,
+    _window: &mut Window,
+    cx: &mut Context<TrophyApp>,
+) -> AnyElement {
+    let status_banner_is_error = app
+        .status_banner
+        .as_ref()
+        .is_some_and(|banner| banner.kind == BannerKind::Error);
+    let (status_pill_color, status_pill_text) = if let Some(err) = &app.settings_state.save_error {
+        (theme::DANGER_RED, err.clone())
+    } else if app.settings_state.keybind_error.is_some() {
+        (theme::DANGER_RED, "Keybind change not saved".to_string())
+    } else if status_banner_is_error {
+        (theme::DANGER_RED, "Daemon error — see banner".to_string())
+    } else {
+        (
+            theme::SUCCESS_GREEN,
+            "Changes saved automatically".to_string(),
+        )
+    };
+
+    let recording_card = render_recording_card(app, cx);
+    let keybinds_card = render_keybinds_card(app, cx);
+    let audio_card = render_audio_card(app, cx);
+    let compression_card = render_compression_card(app, cx);
+
+    div()
+        .id("settings-root")
+        .flex_1()
+        .h_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .bg(theme::color(theme::BG_CANVAS))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                let had_dropdown = this.settings_state.open_dropdown.take().is_some();
+                let had_focus = this.settings_state.focused_input.is_some();
+                if had_focus {
+                    commit_pending_if_focused(this, cx);
+                } else if had_dropdown {
+                    cx.notify();
+                }
+            }),
+        )
+        // Preflight missing-dependencies banner
+        .when_some(app.preflight_banner.clone(), |el, banner| {
+            el.child(render_banner(
+                "settings-preflight-banner",
+                theme::DANGER_RED,
+                theme::DANGER_RED,
+                "Missing dependencies",
+                &banner,
+                None,
+            ))
+        })
+        // Transient notice / daemon error banner (including KeybindError)
+        .when_some(app.status_banner.clone(), |el, banner| {
+            let (bg_accent, text_accent, title) = status_banner_style(banner.kind);
+            el.child(render_banner(
+                "settings-status-banner",
+                bg_accent,
+                text_accent,
+                title,
+                &banner.message,
+                Some(Box::new(cx.listener(|this, _, _, cx| {
+                    this.status_banner = None;
+                    cx.notify();
+                }))),
+            ))
+        })
+        // Top header bar (56px, matching Library & Player)
+        .child(
+            div()
+                .flex_none()
+                .h(px(56.0))
+                .px_6()
+                .border_b_1()
+                .border_color(theme::color(theme::BORDER_SHELL))
+                .bg(theme::color(theme::BG_CANVAS))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::color(theme::TEXT_PRIMARY))
+                                .child("Settings"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme::color(theme::TEXT_SECONDARY))
+                                .child("Applied immediately to daemon & Hyprland"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("settings-autosave-pill")
+                        .px_3()
+                        .py_1()
+                        .rounded_full()
+                        .bg(theme::with_alpha(status_pill_color, 0.14))
+                        .border_1()
+                        .border_color(theme::with_alpha(status_pill_color, 0.45))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .size(px(7.0))
+                                .rounded_full()
+                                .bg(theme::color(status_pill_color)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::color(status_pill_color))
+                                .child(status_pill_text),
+                        ),
+                ),
+        )
+        // Scrollable 2x2 card grid
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(container_query(move |container_size, _window, _cx| {
+                    let cols: u16 = if container_size.width >= px(920.0) {
+                        2
+                    } else {
+                        1
+                    };
+
+                    div()
+                        .id("settings-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .p_6()
+                        .child(
+                            div()
+                                .grid()
+                                .grid_cols(cols)
+                                .gap_5()
+                                .w_full()
+                                .items_start()
+                                .child(recording_card)
+                                .child(keybinds_card)
+                                .child(audio_card)
+                                .child(compression_card),
+                        )
+                })),
+        )
+        .into_any_element()
+}
+
+fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
+    let replay_len = app.settings.replay_length_secs;
+    let resolution = app.settings.resolution;
+    let resolution_label = RESOLUTION_OPTIONS
+        .iter()
+        .find(|(res, _)| *res == resolution)
+        .map(|(_, label)| *label)
+        .unwrap_or("Monitor Default");
+    let fps = app.settings.fps;
+    let selected_encoder = app.settings.encoder;
+    let encoder_label = encoder_display_name(selected_encoder);
+    let selected_encoder_warning = app
+        .settings_state
+        .encoder_availability(selected_encoder)
+        .and_then(|entry| (!entry.available).then(|| entry.reason.clone()).flatten());
+
+    let res_open = app.settings_state.open_dropdown == Some(SettingsDropdown::Resolution);
+    let fps_open = app.settings_state.open_dropdown == Some(SettingsDropdown::Fps);
+    let enc_open = app.settings_state.open_dropdown == Some(SettingsDropdown::Encoder);
+
+    let encoder_rows: Vec<AnyElement> = ALL_ENCODERS
+        .iter()
+        .map(|&enc| {
+            let entry = app.settings_state.encoder_availability(enc);
+            let available = entry.map(|e| e.available).unwrap_or(true);
+            let reason = entry.and_then(|e| e.reason.clone());
+            let selected = enc == selected_encoder;
+
+            if available {
+                div()
+                    .id(format!("enc-opt-{}", enc.as_str()))
+                    .cursor_pointer()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .when(selected, |el| {
+                        el.bg(theme::with_alpha(theme::ACCENT_BLUE, 0.18))
+                            .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                    })
+                    .when(!selected, |el| {
+                        el.text_color(theme::color(theme::TEXT_LABEL))
+                            .hover(|s| s.bg(theme::color(theme::BG_CONTROL)))
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            commit_pending_if_focused(this, cx);
+                            this.settings_state.open_dropdown = None;
+                            if this.settings.encoder != enc {
+                                this.settings.encoder = enc;
+                                persist_settings(this, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .child(encoder_display_name(enc)),
+                    )
+                    .when(selected, |el| {
+                        el.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                                .child("✓"),
+                        )
+                    })
+                    .into_any_element()
+            } else {
+                let reason_text = reason.unwrap_or_else(|| "Unsupported on this system".to_string());
+                div()
+                    .id(format!("enc-opt-disabled-{}", enc.as_str()))
+                    .cursor_not_allowed()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .bg(theme::with_alpha(theme::BG_SIDEBAR, 0.45))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(theme::color(theme::TEXT_MUTED))
+                                    .child(encoder_display_name(enc)),
+                            )
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .bg(theme::color(theme::BG_CONTROL))
+                                    .font_family(theme::FONT_MONO)
+                                    .text_size(px(9.0))
+                                    .text_color(theme::color(theme::TEXT_MUTED))
+                                    .child("UNAVAILABLE"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme::color(theme::TEXT_MUTED))
+                            .child(reason_text),
+                    )
+                    .into_any_element()
+            }
+        })
+        .collect();
+
+    settings_card(
+        "Recording & Encoder",
+        "Rolling replay buffer and hardware video encoding",
+    )
+    // Replay Buffer Length
+    .child(
+        field_group("Replay Buffer Length").child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .children(REPLAY_LENGTH_OPTIONS.into_iter().map(|secs| {
+                    let active = replay_len == secs;
+                    segmented_button(
+                        format!("replay-len-{secs}"),
+                        format!("{secs}s"),
+                        active,
+                        cx.listener(move |this, _, _, cx| {
+                            commit_pending_if_focused(this, cx);
+                            this.settings_state.open_dropdown = None;
+                            if this.settings.replay_length_secs != secs {
+                                this.settings.replay_length_secs = secs;
+                                persist_settings(this, cx);
+                            }
+                        }),
+                    )
+                })),
+        ),
+    )
+    // Resolution + FPS
+    .child(
+        div()
+            .flex()
+            .items_start()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        field_group("Resolution")
+                            .child(render_dropdown(
+                                "settings-resolution-btn",
+                                resolution_label,
+                                res_open,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    toggle_dropdown(this, SettingsDropdown::Resolution, cx);
+                                }),
+                                div()
+                                    .absolute()
+                                    .top(px(38.0))
+                                    .left_0()
+                                    .occlude()
+                                    .w_full()
+                                    .min_w(px(180.0))
+                                    .py_1()
+                                    .rounded(px(6.0))
+                                    .bg(theme::color(theme::BG_CARD))
+                                    .border_1()
+                                    .border_color(theme::color(theme::BORDER_CONTROL))
+                                    .shadow_lg()
+                                    .flex()
+                                    .flex_col()
+                                    .children(RESOLUTION_OPTIONS.into_iter().map(|(opt, label)| {
+                                        dropdown_item(
+                                            format!("res-opt-{}", opt.as_str()),
+                                            label,
+                                            None,
+                                            opt == resolution,
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.settings_state.open_dropdown = None;
+                                                if this.settings.resolution != opt {
+                                                    this.settings.resolution = opt;
+                                                    persist_settings(this, cx);
+                                                } else {
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        )
+                                    }))
+                                    .into_any_element(),
+                            ))
+                            .child(field_hint("Scales at capture time via GSR -s")),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(120.0))
+                    .flex_none()
+                    .child(
+                        field_group("FPS").child(render_dropdown(
+                            "settings-fps-btn",
+                            &format!("{fps} FPS"),
+                            fps_open,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                toggle_dropdown(this, SettingsDropdown::Fps, cx);
+                            }),
+                            div()
+                                .absolute()
+                                .top(px(38.0))
+                                .right_0()
+                                .occlude()
+                                .w_full()
+                                .min_w(px(120.0))
+                                .py_1()
+                                .rounded(px(6.0))
+                                .bg(theme::color(theme::BG_CARD))
+                                .border_1()
+                                .border_color(theme::color(theme::BORDER_CONTROL))
+                                .shadow_lg()
+                                .flex()
+                                .flex_col()
+                                .children(FPS_OPTIONS.into_iter().map(|opt| {
+                                    dropdown_item(
+                                        format!("fps-opt-{opt}"),
+                                        &format!("{opt} FPS"),
+                                        None,
+                                        opt == fps,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.settings_state.open_dropdown = None;
+                                            if this.settings.fps != opt {
+                                                this.settings.fps = opt;
+                                                persist_settings(this, cx);
+                                            } else {
+                                                cx.notify();
+                                            }
+                                        }),
+                                    )
+                                }))
+                                .into_any_element(),
+                        )),
+                    ),
+            ),
+    )
+    // Video Encoder
+    .child(
+        field_group("Video Encoder")
+            .child(render_dropdown(
+                "settings-encoder-btn",
+                encoder_label,
+                enc_open,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    toggle_dropdown(this, SettingsDropdown::Encoder, cx);
+                }),
+                div()
+                    .absolute()
+                    .top(px(38.0))
+                    .left_0()
+                    .occlude()
+                    .w_full()
+                    .min_w(px(280.0))
+                    .py_1()
+                    .rounded(px(6.0))
+                    .bg(theme::color(theme::BG_CARD))
+                    .border_1()
+                    .border_color(theme::color(theme::BORDER_CONTROL))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .children(encoder_rows)
+                    .into_any_element(),
+            ))
+            .when_some(selected_encoder_warning, |el, reason| {
+                el.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme::color(theme::DANGER_RED))
+                        .child(reason),
+                )
+            })
+            .when(app.settings_state.hardware_loading, |el| {
+                el.child(field_hint("Probing GPU encoders…"))
+            }),
+    )
+    .child(card_divider())
+    // Start replay on launch toggle
+    .child(toggle_row(
+        "toggle-start-on-launch",
+        "Start replay automatically on launch",
+        "Keep OFF to minimize idle GPU power draw",
+        app.settings.start_replay_on_launch,
+        cx.listener(|this, _, _, cx| {
+            commit_pending_if_focused(this, cx);
+            this.settings.start_replay_on_launch = !this.settings.start_replay_on_launch;
+            persist_settings(this, cx);
+        }),
+    ))
+    .into_any_element()
+}
+
+fn render_keybinds_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
+    let capturing = app.settings_state.capturing_keybind;
+    let save_kb = app.settings.save_clip_keybind.clone();
+    let toggle_kb = app.settings.toggle_replay_keybind.clone();
+
+    settings_card(
+        "Global Keybinds (Hyprland)",
+        "Click Record, then press a key or combo",
+    )
+    // Live IPC callout
+    .child(
+        div()
+            .p_3()
+            .rounded(px(6.0))
+            .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.12))
+            .border_1()
+            .border_color(theme::with_alpha(theme::ACCENT_BLUE_TEXT, 0.3))
+            .text_size(px(11.0))
+            .text_color(theme::color(theme::TEXT_LABEL))
+            .child("Live Hyprland IPC: bindings update dynamically and re-apply automatically on configreloaded — no hyprland.lua edits required."),
+    )
+    .child(keybind_row(
+        "save-clip",
+        "Save Replay Clip",
+        &save_kb,
+        capturing == Some(KeybindTarget::SaveClip),
+        cx.listener(|this, _, window, cx| {
+            commit_pending_if_focused(this, cx);
+            this.settings_state.open_dropdown = None;
+            this.settings_state.keybind_error = None;
+            if this.settings_state.capturing_keybind == Some(KeybindTarget::SaveClip) {
+                this.settings_state.capturing_keybind = None;
+            } else {
+                this.settings_state.capturing_keybind = Some(KeybindTarget::SaveClip);
+                this.search_focus.focus(window, cx);
+            }
+            cx.notify();
+        }),
+        cx.listener(|this, _, _, cx| {
+            commit_pending_if_focused(this, cx);
+            set_keybind(this, KeybindTarget::SaveClip, String::new(), cx);
+        }),
+    ))
+    .child(keybind_row(
+        "toggle-replay",
+        "Toggle Replay On / Off",
+        &toggle_kb,
+        capturing == Some(KeybindTarget::ToggleReplay),
+        cx.listener(|this, _, window, cx| {
+            commit_pending_if_focused(this, cx);
+            this.settings_state.open_dropdown = None;
+            this.settings_state.keybind_error = None;
+            if this.settings_state.capturing_keybind == Some(KeybindTarget::ToggleReplay) {
+                this.settings_state.capturing_keybind = None;
+            } else {
+                this.settings_state.capturing_keybind = Some(KeybindTarget::ToggleReplay);
+                this.search_focus.focus(window, cx);
+            }
+            cx.notify();
+        }),
+        cx.listener(|this, _, _, cx| {
+            commit_pending_if_focused(this, cx);
+            set_keybind(this, KeybindTarget::ToggleReplay, String::new(), cx);
+        }),
+    ))
+    .when_some(app.settings_state.keybind_error.clone(), |el, err| {
+        el.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme::color(theme::DANGER_RED))
+                .child(err),
+        )
+    })
+    .child(card_divider())
+    .child(toggle_row(
+        "toggle-notify-on-save",
+        "Desktop notification on save",
+        "Show active game and duration via libnotify",
+        app.settings.notify_on_save,
+        cx.listener(|this, _, _, cx| {
+            commit_pending_if_focused(this, cx);
+            this.settings.notify_on_save = !this.settings.notify_on_save;
+            persist_settings(this, cx);
+        }),
+    ))
+    .child(toggle_row(
+        "toggle-chime-on-save",
+        "Confirmation chime on save",
+        "Play a subtle audio cue via pw-play",
+        app.settings.chime_on_save,
+        cx.listener(|this, _, _, cx| {
+            commit_pending_if_focused(this, cx);
+            this.settings.chime_on_save = !this.settings.chime_on_save;
+            persist_settings(this, cx);
+        }),
+    ))
+    .into_any_element()
+}
+
+fn render_audio_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
+    let separate = app.settings.separate_audio_tracks;
+    let desktop_id = app.settings.desktop_audio_device.clone();
+    let mic_id = app.settings.mic_audio_device.clone();
+
+    let desktop_label = resolve_device_label(
+        &desktop_id,
+        "Default Output Sink",
+        &app.settings_state.desktop_sinks,
+    );
+    let mic_label = resolve_device_label(
+        &mic_id,
+        "Default Microphone",
+        &app.settings_state.mic_sources,
+    );
+
+    let desktop_open = app.settings_state.open_dropdown == Some(SettingsDropdown::DesktopAudio);
+    let mic_open = app.settings_state.open_dropdown == Some(SettingsDropdown::MicAudio);
+
+    let desktop_options = build_device_options(
+        "Default Output Sink",
+        &desktop_id,
+        &app.settings_state.desktop_sinks,
+    );
+    let mic_options = build_device_options(
+        "Default Microphone",
+        &mic_id,
+        &app.settings_state.mic_sources,
+    );
+
+    settings_card(
+        "Audio Separation (PipeWire)",
+        "Independent desktop and microphone tracks inside .mkv",
+    )
+    .child(toggle_row(
+        "toggle-separate-audio",
+        "Separate Desktop & Mic tracks",
+        "Record Track 1 and Track 2 independently for live mixing",
+        separate,
+        cx.listener(|this, _, _, cx| {
+            commit_pending_if_focused(this, cx);
+            this.settings.separate_audio_tracks = !this.settings.separate_audio_tracks;
+            persist_settings(this, cx);
+        }),
+    ))
+    .child(
+        field_group("Track 1 — Desktop / Game Audio").child(render_dropdown(
+            "settings-desktop-audio-btn",
+            &desktop_label,
+            desktop_open,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                toggle_dropdown(this, SettingsDropdown::DesktopAudio, cx);
+            }),
+            div()
+                .id("desktop-audio-menu")
+                .absolute()
+                .top(px(38.0))
+                .left_0()
+                .occlude()
+                .w_full()
+                .min_w(px(280.0))
+                .max_h(px(240.0))
+                .overflow_y_scroll()
+                .py_1()
+                .rounded(px(6.0))
+                .bg(theme::color(theme::BG_CARD))
+                .border_1()
+                .border_color(theme::color(theme::BORDER_CONTROL))
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .children(desktop_options.into_iter().map(|opt| {
+                    let selected = opt.id == desktop_id;
+                    let sub = (opt.id != "default").then(|| opt.id.clone());
+                    let next_id = opt.id.clone();
+                    dropdown_item(
+                        format!("desk-opt-{}", opt.id),
+                        &opt.label,
+                        sub.as_deref(),
+                        selected,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.settings_state.open_dropdown = None;
+                            if this.settings.desktop_audio_device != next_id {
+                                this.settings.desktop_audio_device = next_id.clone();
+                                persist_settings(this, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }),
+                    )
+                }))
+                .into_any_element(),
+        )),
+    )
+    .child(
+        field_group("Track 2 — Microphone Input")
+            .child(if separate {
+                render_dropdown(
+                    "settings-mic-audio-btn",
+                    &mic_label,
+                    mic_open,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        toggle_dropdown(this, SettingsDropdown::MicAudio, cx);
+                    }),
+                    div()
+                        .id("mic-audio-menu")
+                        .absolute()
+                        .top(px(38.0))
+                        .left_0()
+                        .occlude()
+                        .w_full()
+                        .min_w(px(280.0))
+                        .max_h(px(240.0))
+                        .overflow_y_scroll()
+                        .py_1()
+                        .rounded(px(6.0))
+                        .bg(theme::color(theme::BG_CARD))
+                        .border_1()
+                        .border_color(theme::color(theme::BORDER_CONTROL))
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .children(mic_options.into_iter().map(|opt| {
+                            let selected = opt.id == mic_id;
+                            let sub = (opt.id != "default").then(|| opt.id.clone());
+                            let next_id = opt.id.clone();
+                            dropdown_item(
+                                format!("mic-opt-{}", opt.id),
+                                &opt.label,
+                                sub.as_deref(),
+                                selected,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.settings_state.open_dropdown = None;
+                                    if this.settings.mic_audio_device != next_id {
+                                        this.settings.mic_audio_device = next_id.clone();
+                                        persist_settings(this, cx);
+                                    } else {
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                        }))
+                        .into_any_element(),
+                )
+            } else {
+                div()
+                    .h(px(34.0))
+                    .px_3()
+                    .rounded(px(6.0))
+                    .bg(theme::with_alpha(theme::BG_SIDEBAR, 0.7))
+                    .border_1()
+                    .border_color(theme::color(theme::BORDER_SHELL))
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.0))
+                    .text_color(theme::color(theme::TEXT_MUTED))
+                    .child("Disabled while Track Separation is OFF")
+                    .into_any_element()
+            })
+            .when(!separate, |el| {
+                el.child(field_hint(
+                    "Enable Separate Desktop & Mic tracks to capture Track 2.",
+                ))
+            }),
+    )
+    // Opus info callout
+    .child(
+        div()
+            .p_3()
+            .rounded(px(6.0))
+            .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.12))
+            .border_1()
+            .border_color(theme::with_alpha(theme::ACCENT_BLUE_TEXT, 0.3))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_family(theme::FONT_MONO)
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(4.0))
+                            .bg(theme::color(theme::ACCENT_BLUE))
+                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                            .child("-ac opus"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                            .child("Lossless Opus Stream Copy"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme::color(theme::TEXT_SECONDARY))
+                    .child("Stored clips record Opus audio in .mkv and preserve both tracks untouched via -c:a copy during compression and trimming."),
+            ),
+    )
+    .child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .id("refresh-audio-devices-btn")
+                    .cursor_pointer()
+                    .h(px(28.0))
+                    .px_2p5()
+                    .rounded(px(6.0))
+                    .bg(theme::color(theme::BG_CONTROL))
+                    .border_1()
+                    .border_color(theme::color(theme::BORDER_CONTROL))
+                    .flex()
+                    .items_center()
+                    .text_size(px(11.0))
+                    .text_color(theme::color(theme::TEXT_LABEL))
+                    .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        refresh_hardware_info(this, cx);
+                    }))
+                    .child(if app.settings_state.hardware_loading {
+                        "Refreshing…"
+                    } else {
+                        "Refresh Devices"
+                    }),
+            )
+            .when_some(app.settings_state.audio_probe_error.clone(), |el, err| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(10.0))
+                        .text_color(theme::color(theme::DANGER_RED))
+                        .child(err),
+                )
+            }),
+    )
+    .into_any_element()
+}
+
+fn render_compression_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
+    let auto_compress = app.settings.auto_compress;
+    let preset = app.settings.compression_preset;
+    let auto_prune = app.settings.auto_prune_enabled;
+    let clips_focused = app.settings_state.focused_input == Some(SettingsInputField::ClipsDir);
+    let max_gb_focused = app.settings_state.focused_input == Some(SettingsInputField::MaxStorageGb);
+    let max_days_focused = app.settings_state.focused_input == Some(SettingsInputField::MaxAgeDays);
+    let input_selected_all = app.settings_state.input_selected_all;
+
+    settings_card(
+        "Compression & Auto-Pruning",
+        "Background re-encoding and unsaved storage limits",
+    )
+    .child(toggle_row(
+        "toggle-auto-compress",
+        "Auto-compress new clips",
+        "Atomically replaces raw clip after ffprobe verification",
+        auto_compress,
+        cx.listener(|this, _, _, cx| {
+            commit_pending_if_focused(this, cx);
+            this.settings.auto_compress = !this.settings.auto_compress;
+            persist_settings(this, cx);
+        }),
+    ))
+    .child(
+        field_group("Compression Preset").child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .children(PRESET_OPTIONS.into_iter().map(|(opt, label)| {
+                    segmented_button(
+                        format!("preset-{}", opt.as_str()),
+                        label.to_string(),
+                        opt == preset,
+                        cx.listener(move |this, _, _, cx| {
+                            commit_pending_if_focused(this, cx);
+                            this.settings_state.open_dropdown = None;
+                            if this.settings.compression_preset != opt {
+                                this.settings.compression_preset = opt;
+                                persist_settings(this, cx);
+                            }
+                        }),
+                    )
+                })),
+        ),
+    )
+    // Clips Directory + Browse
+    .child(
+        field_group("Clips Directory")
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("settings-clips-dir-input")
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(34.0))
+                            .px_3()
+                            .rounded(px(6.0))
+                            .bg(theme::color(theme::BG_SIDEBAR))
+                            .border_1()
+                            .border_color(if clips_focused {
+                                theme::color(theme::ACCENT_BLUE_TEXT)
+                            } else {
+                                theme::color(theme::BORDER_CONTROL)
+                            })
+                            .flex()
+                            .items_center()
+                            .cursor_text()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.settings_state.open_dropdown = None;
+                                    this.settings_state.capturing_keybind = None;
+                                    if this.settings_state.focused_input
+                                        != Some(SettingsInputField::ClipsDir)
+                                    {
+                                        commit_pending_if_focused(this, cx);
+                                        this.settings_state.focused_input =
+                                            Some(SettingsInputField::ClipsDir);
+                                    }
+                                    this.settings_state.input_selected_all = false;
+                                    this.search_focus.focus(window, cx);
+                                    cx.notify();
+                                }),
+                            )
+                            .when(
+                                clips_focused
+                                    && input_selected_all
+                                    && !app.settings_state.clips_dir_draft.is_empty(),
+                                |el| {
+                                    el.child(
+                                        div()
+                                            .max_w_full()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .px_1()
+                                            .rounded(px(3.0))
+                                            .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.45))
+                                            .font_family(theme::FONT_MONO)
+                                            .text_size(px(12.0))
+                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .child(app.settings_state.clips_dir_draft.clone()),
+                                    )
+                                },
+                            )
+                            .when(
+                                !(clips_focused
+                                    && input_selected_all
+                                    && !app.settings_state.clips_dir_draft.is_empty()),
+                                |el| {
+                                    el.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .font_family(theme::FONT_MONO)
+                                            .text_size(px(12.0))
+                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .child(if clips_focused {
+                                                format!("{}|", app.settings_state.clips_dir_draft)
+                                            } else {
+                                                app.settings_state.clips_dir_draft.clone()
+                                            }),
+                                    )
+                                },
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("settings-browse-clips-dir")
+                            .cursor_pointer()
+                            .h(px(34.0))
+                            .px_3()
+                            .rounded(px(6.0))
+                            .bg(theme::color(theme::BG_CONTROL))
+                            .border_1()
+                            .border_color(theme::color(theme::BORDER_CONTROL))
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::color(theme::TEXT_LABEL))
+                            .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_state.input_selected_all = false;
+                                open_clips_dir_picker(this, cx);
+                            }))
+                            .child(if app.settings_state.browse_busy {
+                                "Opening…"
+                            } else {
+                                "Browse"
+                            }),
+                    ),
+            )
+            .child(field_hint(
+                "Applies to new clips only — existing clips remain at their recorded paths.",
+            )),
+    )
+    .child(card_divider())
+    .child(toggle_row(
+        "toggle-auto-prune",
+        "Auto-Prune unsaved clips",
+        "Deletes oldest unsaved clips first when a limit is exceeded",
+        auto_prune,
+        cx.listener(|this, _, _, cx| {
+            commit_pending_if_focused(this, cx);
+            this.settings.auto_prune_enabled = !this.settings.auto_prune_enabled;
+            persist_settings(this, cx);
+        }),
+    ))
+    .child(
+        div()
+            .flex()
+            .items_start()
+            .gap_3()
+            .child(numeric_input_group(
+                "max-storage-gb",
+                "Max Storage (GB)",
+                &app.settings_state.max_gb_draft,
+                max_gb_focused,
+                max_gb_focused && input_selected_all,
+                "0 = Unlimited",
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.settings_state.open_dropdown = None;
+                    this.settings_state.capturing_keybind = None;
+                    if this.settings_state.focused_input != Some(SettingsInputField::MaxStorageGb) {
+                        commit_pending_if_focused(this, cx);
+                        this.settings_state.focused_input = Some(SettingsInputField::MaxStorageGb);
+                    }
+                    this.settings_state.input_selected_all = false;
+                    this.search_focus.focus(window, cx);
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    commit_pending_if_focused(this, cx);
+                    this.settings.max_unsaved_gb = this.settings.max_unsaved_gb.saturating_sub(1);
+                    this.settings_state.max_gb_draft = this.settings.max_unsaved_gb.to_string();
+                    persist_settings(this, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    commit_pending_if_focused(this, cx);
+                    this.settings.max_unsaved_gb = this.settings.max_unsaved_gb.saturating_add(1);
+                    this.settings_state.max_gb_draft = this.settings.max_unsaved_gb.to_string();
+                    persist_settings(this, cx);
+                }),
+            ))
+            .child(numeric_input_group(
+                "max-age-days",
+                "Max Age (days)",
+                &app.settings_state.max_days_draft,
+                max_days_focused,
+                max_days_focused && input_selected_all,
+                "0 = Unlimited",
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.settings_state.open_dropdown = None;
+                    this.settings_state.capturing_keybind = None;
+                    if this.settings_state.focused_input != Some(SettingsInputField::MaxAgeDays) {
+                        commit_pending_if_focused(this, cx);
+                        this.settings_state.focused_input = Some(SettingsInputField::MaxAgeDays);
+                    }
+                    this.settings_state.input_selected_all = false;
+                    this.search_focus.focus(window, cx);
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    commit_pending_if_focused(this, cx);
+                    this.settings.max_unsaved_days =
+                        this.settings.max_unsaved_days.saturating_sub(1);
+                    this.settings_state.max_days_draft = this.settings.max_unsaved_days.to_string();
+                    persist_settings(this, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    commit_pending_if_focused(this, cx);
+                    this.settings.max_unsaved_days =
+                        this.settings.max_unsaved_days.saturating_add(1);
+                    this.settings_state.max_days_draft = this.settings.max_unsaved_days.to_string();
+                    persist_settings(this, cx);
+                }),
+            )),
+    )
+    // Gold strictly reserved for Saved clip protection notice
+    .child(
+        div()
+            .px_3()
+            .py_2()
+            .rounded(px(6.0))
+            .bg(theme::with_alpha(theme::SAVED_GOLD, 0.14))
+            .border_1()
+            .border_color(theme::with_alpha(theme::SAVED_GOLD, 0.45))
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme::color(theme::SAVED_GOLD_TEXT))
+            .child("★ Saved clips are always skipped"),
+    )
+    .into_any_element()
+}
+
+fn commit_pending_if_focused(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
+    app.settings_state.input_selected_all = false;
+    if let Some(prev) = app.settings_state.focused_input.take() {
+        commit_input_field(app, prev, cx);
+    }
+}
+
+fn toggle_dropdown(app: &mut TrophyApp, dropdown: SettingsDropdown, cx: &mut Context<TrophyApp>) {
+    commit_pending_if_focused(app, cx);
+    app.settings_state.capturing_keybind = None;
+    app.settings_state.open_dropdown = if app.settings_state.open_dropdown == Some(dropdown) {
+        None
+    } else {
+        Some(dropdown)
+    };
+    cx.notify();
+}
+
+fn settings_card(title: &'static str, subtitle: &'static str) -> gpui::Div {
+    div()
+        .p_5()
+        .rounded(px(8.0))
+        .bg(theme::color(theme::BG_CARD))
+        .border_1()
+        .border_color(theme::color(theme::BORDER_DIV))
+        .flex()
+        .flex_col()
+        .gap_4()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme::color(theme::TEXT_SECONDARY))
+                        .child(subtitle),
+                ),
+        )
+}
+
+fn field_group(label: &'static str) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme::color(theme::TEXT_LABEL))
+                .child(label),
+        )
+}
+
+fn field_hint(text: &'static str) -> AnyElement {
+    div()
+        .text_size(px(10.0))
+        .text_color(theme::color(theme::TEXT_MUTED))
+        .child(text)
+        .into_any_element()
+}
+
+fn card_divider() -> AnyElement {
+    div()
+        .h(px(1.0))
+        .w_full()
+        .bg(theme::color(theme::BORDER_DIV))
+        .into_any_element()
+}
+
+fn segmented_button(
+    id: String,
+    label: String,
+    active: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .flex_1()
+        .cursor_pointer()
+        .h(px(32.0))
+        .px_2p5()
+        .rounded(px(6.0))
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.0))
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .when(active, |el| {
+            el.bg(theme::color(theme::ACCENT_BLUE))
+                .border_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                .text_color(theme::color(theme::TEXT_PRIMARY))
+        })
+        .when(!active, |el| {
+            el.bg(theme::color(theme::BG_CONTROL))
+                .border_color(theme::color(theme::BORDER_CONTROL))
+                .text_color(theme::color(theme::TEXT_LABEL))
+                .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+        })
+        .on_click(on_click)
+        .child(label)
+        .into_any_element()
+}
+
+fn toggle_row(
+    id: &'static str,
+    label: &'static str,
+    description: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .on_click(on_click)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme::color(theme::TEXT_SECONDARY))
+                        .child(description),
+                ),
+        )
+        .child(
+            div()
+                .w(px(38.0))
+                .h(px(22.0))
+                .p(px(2.0))
+                .flex_none()
+                .rounded_full()
+                .bg(if enabled {
+                    theme::color(theme::ACCENT_BLUE)
+                } else {
+                    theme::color(theme::BG_SIDEBAR)
+                })
+                .border_1()
+                .border_color(if enabled {
+                    theme::color(theme::ACCENT_BLUE_TEXT)
+                } else {
+                    theme::color(theme::BORDER_CONTROL)
+                })
+                .flex()
+                .items_center()
+                .when(enabled, |el| el.justify_end())
+                .when(!enabled, |el| el.justify_start())
+                .child(
+                    div()
+                        .size(px(16.0))
+                        .rounded_full()
+                        .bg(theme::color(theme::TEXT_PRIMARY)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_dropdown(
+    trigger_id: &'static str,
+    label: &str,
+    open: bool,
+    on_toggle: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
+    menu: AnyElement,
+) -> AnyElement {
+    div()
+        .relative()
+        .w_full()
+        .child(
+            div()
+                .id(trigger_id)
+                .cursor_pointer()
+                .h(px(34.0))
+                .px_3()
+                .rounded(px(6.0))
+                .bg(theme::color(theme::BG_CONTROL))
+                .border_1()
+                .border_color(if open {
+                    theme::color(theme::ACCENT_BLUE_TEXT)
+                } else {
+                    theme::color(theme::BORDER_CONTROL)
+                })
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+                .on_mouse_down(MouseButton::Left, on_toggle)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_size(px(12.0))
+                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .child(label.to_string()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(10.0))
+                        .text_color(theme::color(theme::TEXT_MUTED))
+                        .child("▾"),
+                ),
+        )
+        .when(open, |el| el.child(deferred(menu).with_priority(1)))
+        .into_any_element()
+}
+
+fn dropdown_item(
+    id: impl Into<gpui::ElementId>,
+    label: &str,
+    subtitle: Option<&str>,
+    selected: bool,
+    on_select: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id.into())
+        .cursor_pointer()
+        .px_3()
+        .py_1p5()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .when(selected, |el| {
+            el.bg(theme::with_alpha(theme::ACCENT_BLUE, 0.18))
+                .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+        })
+        .when(!selected, |el| {
+            el.text_color(theme::color(theme::TEXT_LABEL))
+                .hover(|s| s.bg(theme::color(theme::BG_CONTROL)))
+        })
+        .on_mouse_down(MouseButton::Left, on_select)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_size(px(12.0))
+                        .font_weight(if selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .child(label.to_string()),
+                )
+                .when_some(subtitle, |el, sub| {
+                    el.child(
+                        div()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .font_family(theme::FONT_MONO)
+                            .text_size(px(10.0))
+                            .text_color(theme::color(theme::TEXT_MUTED))
+                            .child(sub.to_string()),
+                    )
+                }),
+        )
+        .when(selected, |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.0))
+                    .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                    .child("✓"),
+            )
+        })
+        .into_any_element()
+}
+
+fn keybind_row(
+    id_prefix: &'static str,
+    label: &'static str,
+    current_keybind: &str,
+    capturing: bool,
+    on_record: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_clear: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let parts = format_keybind_parts(current_keybind);
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme::color(theme::TEXT_LABEL))
+                .child(label),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(34.0))
+                        .px_3()
+                        .rounded(px(6.0))
+                        .bg(theme::color(theme::BG_SIDEBAR))
+                        .border_1()
+                        .border_color(if capturing {
+                            theme::color(theme::ACCENT_BLUE_TEXT)
+                        } else {
+                            theme::color(theme::BORDER_CONTROL)
+                        })
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .when(capturing, |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                                    .child("Press key combo… (Esc to cancel)"),
+                            )
+                        })
+                        .when(!capturing && parts.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(theme::color(theme::TEXT_MUTED))
+                                    .child("Not bound"),
+                            )
+                        })
+                        .when(!capturing && !parts.is_empty(), |el| {
+                            el.children(parts.into_iter().enumerate().map(|(idx, part)| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .when(idx > 0, |row| {
+                                        row.child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(theme::color(theme::TEXT_MUTED))
+                                                .child("+"),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded(px(4.0))
+                                            .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.2))
+                                            .border_1()
+                                            .border_color(theme::with_alpha(
+                                                theme::ACCENT_BLUE_TEXT,
+                                                0.45,
+                                            ))
+                                            .font_family(theme::FONT_MONO)
+                                            .text_size(px(11.0))
+                                            .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                                            .child(part),
+                                    )
+                            }))
+                        }),
+                )
+                .child(
+                    div()
+                        .id(format!("kb-record-{id_prefix}"))
+                        .cursor_pointer()
+                        .h(px(34.0))
+                        .px_3()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .when(capturing, |el| {
+                            el.bg(theme::color(theme::ACCENT_BLUE))
+                                .border_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                                .text_color(theme::color(theme::TEXT_PRIMARY))
+                        })
+                        .when(!capturing, |el| {
+                            el.bg(theme::color(theme::BG_CONTROL))
+                                .border_color(theme::color(theme::BORDER_CONTROL))
+                                .text_color(theme::color(theme::TEXT_LABEL))
+                                .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+                        })
+                        .on_click(on_record)
+                        .child(if capturing { "Cancel" } else { "Record" }),
+                )
+                .child(
+                    div()
+                        .id(format!("kb-clear-{id_prefix}"))
+                        .cursor_pointer()
+                        .h(px(34.0))
+                        .px_3()
+                        .rounded(px(6.0))
+                        .bg(theme::color(theme::BG_CONTROL))
+                        .border_1()
+                        .border_color(theme::color(theme::BORDER_CONTROL))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.0))
+                        .text_color(theme::color(theme::TEXT_SECONDARY))
+                        .hover(|s| {
+                            s.bg(theme::color(theme::BG_SIDEBAR))
+                                .text_color(theme::color(theme::TEXT_PRIMARY))
+                        })
+                        .on_click(on_clear)
+                        .child("Clear"),
+                ),
+        )
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn numeric_input_group(
+    id_prefix: &'static str,
+    label: &'static str,
+    draft: &str,
+    focused: bool,
+    selected_all: bool,
+    hint: &'static str,
+    on_focus: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
+    on_dec: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_inc: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let show_selection = focused && selected_all && !draft.is_empty();
+    div()
+        .flex_1()
+        .min_w_0()
+        .child(
+            field_group(label)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(stepper_btn(format!("{id_prefix}-dec"), "−", on_dec))
+                        .child(
+                            div()
+                                .id(format!("{id_prefix}-input"))
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(34.0))
+                                .px_3()
+                                .rounded(px(6.0))
+                                .bg(theme::color(theme::BG_SIDEBAR))
+                                .border_1()
+                                .border_color(if focused {
+                                    theme::color(theme::ACCENT_BLUE_TEXT)
+                                } else {
+                                    theme::color(theme::BORDER_CONTROL)
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_text()
+                                .on_mouse_down(MouseButton::Left, on_focus)
+                                .when(show_selection, |el| {
+                                    el.child(
+                                        div()
+                                            .px_1()
+                                            .rounded(px(3.0))
+                                            .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.45))
+                                            .font_family(theme::FONT_MONO)
+                                            .text_size(px(12.0))
+                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .child(draft.to_string()),
+                                    )
+                                })
+                                .when(!show_selection, |el| {
+                                    el.child(
+                                        div()
+                                            .font_family(theme::FONT_MONO)
+                                            .text_size(px(12.0))
+                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .child(if focused {
+                                                format!("{draft}|")
+                                            } else {
+                                                draft.to_string()
+                                            }),
+                                    )
+                                }),
+                        )
+                        .child(stepper_btn(format!("{id_prefix}-inc"), "+", on_inc)),
+                )
+                .child(field_hint(hint)),
+        )
+        .into_any_element()
+}
+
+fn stepper_btn(
+    id: String,
+    symbol: &'static str,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .size(px(34.0))
+        .flex_none()
+        .rounded(px(6.0))
+        .bg(theme::color(theme::BG_CONTROL))
+        .border_1()
+        .border_color(theme::color(theme::BORDER_CONTROL))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(14.0))
+        .text_color(theme::color(theme::TEXT_LABEL))
+        .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+        .on_click(on_click)
+        .child(symbol)
+        .into_any_element()
+}
+
+fn resolve_device_label(current_id: &str, default_label: &str, devices: &[AudioDevice]) -> String {
+    if current_id.is_empty() || current_id == "default" {
+        return default_label.to_string();
+    }
+    devices
+        .iter()
+        .find(|d| d.id == current_id)
+        .map(|d| d.label.clone())
+        .unwrap_or_else(|| current_id.to_string())
+}
+
+fn build_device_options(
+    default_label: &str,
+    current_id: &str,
+    devices: &[AudioDevice],
+) -> Vec<AudioDevice> {
+    let mut options = Vec::with_capacity(devices.len() + 2);
+    options.push(AudioDevice {
+        id: "default".to_string(),
+        label: default_label.to_string(),
+    });
+    for dev in devices {
+        if dev.id != "default" {
+            options.push(dev.clone());
+        }
+    }
+    if !current_id.is_empty()
+        && current_id != "default"
+        && !options.iter().any(|d| d.id == current_id)
+    {
+        options.push(AudioDevice {
+            id: current_id.to_string(),
+            label: current_id.to_string(),
+        });
+    }
+    options
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_captured_keystroke_builds_combos_and_rejects_bare_modifiers() {
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            format_captured_keystroke(&alt, "f10"),
+            Some("Alt+F10".to_string())
+        );
+
+        let ctrl_shift = Modifiers {
+            control: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            format_captured_keystroke(&ctrl_shift, "F9"),
+            Some("Ctrl+Shift+F9".to_string())
+        );
+
+        let super_mod = Modifiers {
+            platform: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            format_captured_keystroke(&super_mod, "r"),
+            Some("Super+R".to_string())
+        );
+
+        let ctrl_alt = Modifiers {
+            control: true,
+            alt: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            format_captured_keystroke(&ctrl_alt, "space"),
+            Some("Ctrl+Alt+Space".to_string())
+        );
+
+        assert_eq!(
+            format_captured_keystroke(&Modifiers::default(), "f12"),
+            Some("F12".to_string())
+        );
+
+        let bare_ctrl = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(format_captured_keystroke(&bare_ctrl, "control"), None);
+        assert_eq!(format_captured_keystroke(&Modifiers::default(), "Shift"), None);
+        assert_eq!(format_captured_keystroke(&alt, "Alt_L"), None);
+        assert_eq!(format_captured_keystroke(&super_mod, "Super_L"), None);
+        assert_eq!(format_captured_keystroke(&Modifiers::default(), "caps_lock"), None);
+        assert_eq!(format_captured_keystroke(&Modifiers::default(), ""), None);
+        assert_eq!(format_captured_keystroke(&alt, "ISO_Level3_Shift"), None);
+        assert_eq!(format_captured_keystroke(&Modifiers::default(), "dead_acute"), None);
+
+        // Punctuation, symbols, and keypad operators normalize cleanly.
+        assert_eq!(
+            format_captured_keystroke(&alt, ","),
+            Some("Alt+,".to_string())
+        );
+        assert_eq!(
+            format_captured_keystroke(&alt, "+"),
+            Some("Alt+Plus".to_string())
+        );
+        let ctrl = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            format_captured_keystroke(&ctrl, "/"),
+            Some("Ctrl+/".to_string())
+        );
+        assert_eq!(
+            format_captured_keystroke(&ctrl, "add"),
+            Some("Ctrl+KP_Add".to_string())
+        );
+    }
+
+    #[test]
+    fn validate_keybind_assignment_rejects_duplicates_and_allows_clear() {
+        // Duplicate of opposite slot (case- and modifier-order-insensitive) is rejected.
+        let dup_toggle = validate_keybind_assignment(
+            KeybindTarget::SaveClip,
+            "shift+ctrl+f9",
+            "Alt+F10",
+            "Ctrl+Shift+F9",
+        );
+        assert!(
+            dup_toggle
+                .as_ref()
+                .is_err_and(|e| e.contains("Toggle Replay On / Off")),
+            "expected duplicate error, got {dup_toggle:?}"
+        );
+
+        let dup_save = validate_keybind_assignment(
+            KeybindTarget::ToggleReplay,
+            "alt+f10",
+            "Alt+F10",
+            "Ctrl+Shift+F9",
+        );
+        assert!(
+            dup_save
+                .as_ref()
+                .is_err_and(|e| e.contains("Save Replay Clip")),
+            "expected duplicate error, got {dup_save:?}"
+        );
+
+        // Re-assigning the same slot's own keybind succeeds cleanly.
+        assert_eq!(
+            validate_keybind_assignment(
+                KeybindTarget::SaveClip,
+                "alt+f10",
+                "Alt+F10",
+                "Ctrl+Shift+F9",
+            ),
+            Ok("Alt+F10".to_string())
+        );
+
+        // Distinct combo succeeds and canonicalizes.
+        assert_eq!(
+            validate_keybind_assignment(
+                KeybindTarget::SaveClip,
+                "shift+f8",
+                "Alt+F10",
+                "Ctrl+Shift+F9",
+            ),
+            Ok("Shift+F8".to_string())
+        );
+
+        // Clearing returns empty string even when the other slot is also empty.
+        assert_eq!(
+            validate_keybind_assignment(KeybindTarget::SaveClip, "", "", ""),
+            Ok(String::new())
+        );
+        assert_eq!(
+            validate_keybind_assignment(KeybindTarget::ToggleReplay, "   ", "Alt+F10", "F9"),
+            Ok(String::new())
+        );
+    }
+}
