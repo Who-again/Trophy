@@ -69,13 +69,13 @@ The resulting file is written to `target/appimage/Trophy-<version>-<arch>.AppIma
 ### Usage
 ```bash
 # Launch the desktop UI
-./Trophy-0.1.0-x86_64.AppImage
+./Trophy-0.1.1-x86_64.AppImage
 
 # Run daemon / CLI commands via the same AppImage
-./Trophy-0.1.0-x86_64.AppImage daemon
-./Trophy-0.1.0-x86_64.AppImage clip
-./Trophy-0.1.0-x86_64.AppImage toggle
-./Trophy-0.1.0-x86_64.AppImage status
+./Trophy-0.1.1-x86_64.AppImage daemon
+./Trophy-0.1.1-x86_64.AppImage clip
+./Trophy-0.1.1-x86_64.AppImage toggle
+./Trophy-0.1.1-x86_64.AppImage status
 ```
 
 When running from an AppImage, Trophy uses the `$APPIMAGE` path for spawning the daemon/UI and registering Hyprland keybinds so binds stay valid after restarting the app.

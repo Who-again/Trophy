@@ -1,6 +1,6 @@
 # Maintainer: Trophy contributors
 pkgname=trophy-clipper
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Lightweight Linux-first game clip recorder and library manager"
 arch=('x86_64')
