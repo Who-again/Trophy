@@ -324,13 +324,12 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                             )
                         })
                         .children(app.games.iter().map(|game| {
-                            let game_name = game.game_name.clone();
-                            let active =
-                                on_library && app.filter.nav == NavFilter::Game(game_name.clone());
-                            let click_name = game_name.clone();
+                            let active = on_library
+                                && matches!(&app.filter.nav, NavFilter::Game(g) if g == &game.game_name);
+                            let click_name = game.game_name.clone();
                             nav_item(
-                                format!("nav-game-{game_name}"),
-                                &game_name,
+                                format!("nav-game-{}", game.game_name),
+                                &game.game_name,
                                 game.clip_count as usize,
                                 active,
                                 theme::TEXT_LABEL,

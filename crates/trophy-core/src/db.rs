@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, Row};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 use thiserror::Error;
 
 use crate::models::{
@@ -255,10 +255,12 @@ impl Database {
     }
 
     pub fn count_clips(&self, query: &ClipQuery) -> Result<usize> {
-        let (where_sql, params) = build_clip_where_clause(query);
-        let sql = format!("SELECT COUNT(*) FROM clips{where_sql}");
+        let where_clause = build_clip_where_clause(query);
+        let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(5);
+        where_clause.push_params(&mut params);
+        let sql = format!("SELECT COUNT(*) FROM clips{}", where_clause.sql);
         let conn = self.lock_conn();
-        let count: i64 = conn.query_row(&sql, params_from_iter(params.iter()), |row| row.get(0))?;
+        let count: i64 = conn.query_row(&sql, params.as_slice(), |row| row.get(0))?;
         Ok(usize::try_from(count.max(0)).unwrap_or(usize::MAX))
     }
 
@@ -271,19 +273,22 @@ impl Database {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let (where_sql, mut params) = build_clip_where_clause(query);
+        let where_clause = build_clip_where_clause(query);
         let order_sql = clip_order_by_clause(query.sort);
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
         let offset_i64 = i64::try_from(offset).unwrap_or(i64::MAX);
-        params.push(SqlValue::Integer(limit_i64));
-        params.push(SqlValue::Integer(offset_i64));
+        let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(7);
+        where_clause.push_params(&mut params);
+        params.push(&limit_i64);
+        params.push(&offset_i64);
 
         let sql = format!(
-            "SELECT {CLIP_SUMMARY_COLUMNS} FROM clips{where_sql} {order_sql} LIMIT ? OFFSET ?"
+            "SELECT {CLIP_SUMMARY_COLUMNS} FROM clips{} {order_sql} LIMIT ? OFFSET ?",
+            where_clause.sql
         );
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(params.iter()), row_to_clip_summary)?;
+        let rows = stmt.query_map(params.as_slice(), row_to_clip_summary)?;
         let mut summaries = Vec::new();
         for row in rows {
             summaries.push(row?);
@@ -292,12 +297,14 @@ impl Database {
     }
 
     pub fn list_clip_ids(&self, query: &ClipQuery) -> Result<Vec<i64>> {
-        let (where_sql, params) = build_clip_where_clause(query);
+        let where_clause = build_clip_where_clause(query);
+        let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(5);
+        where_clause.push_params(&mut params);
         let order_sql = clip_order_by_clause(query.sort);
-        let sql = format!("SELECT id FROM clips{where_sql} {order_sql}");
+        let sql = format!("SELECT id FROM clips{} {order_sql}", where_clause.sql);
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(params.iter()), |row| row.get(0))?;
+        let rows = stmt.query_map(params.as_slice(), |row| row.get(0))?;
         let mut ids = Vec::new();
         for row in rows {
             ids.push(row?);
@@ -554,19 +561,41 @@ fn escape_like_pattern(needle: &str) -> String {
     escaped
 }
 
-fn build_clip_where_clause(query: &ClipQuery) -> (String, Vec<SqlValue>) {
+struct ClipWhereClause<'a> {
+    sql: String,
+    search_pattern: Option<String>,
+    nav_game: Option<&'a str>,
+    filter_game: Option<&'a str>,
+}
+
+impl<'a> ClipWhereClause<'a> {
+    fn push_params<'b>(&'b self, out: &mut Vec<&'b dyn rusqlite::ToSql>) {
+        if let Some(pattern) = &self.search_pattern {
+            out.push(pattern);
+            out.push(pattern);
+            out.push(pattern);
+        }
+        if let Some(game) = &self.nav_game {
+            out.push(game);
+        }
+        if let Some(game) = &self.filter_game {
+            out.push(game);
+        }
+    }
+}
+
+fn build_clip_where_clause(query: &ClipQuery) -> ClipWhereClause<'_> {
     let mut clauses: Vec<&'static str> = Vec::new();
-    let mut params: Vec<SqlValue> = Vec::new();
+    let mut search_pattern = None;
+    let mut nav_game = None;
+    let mut filter_game = None;
 
     let needle = query.search.trim().to_lowercase();
     if !needle.is_empty() {
-        let pattern = escape_like_pattern(&needle);
         clauses.push(
             "(LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(game_name) LIKE ? ESCAPE '\\' OR LOWER(description) LIKE ? ESCAPE '\\')",
         );
-        params.push(SqlValue::Text(pattern.clone()));
-        params.push(SqlValue::Text(pattern.clone()));
-        params.push(SqlValue::Text(pattern));
+        search_pattern = Some(escape_like_pattern(&needle));
     }
 
     match &query.nav {
@@ -579,23 +608,30 @@ fn build_clip_where_clause(query: &ClipQuery) -> (String, Vec<SqlValue>) {
         }
         ClipNavFilter::Game(game) => {
             clauses.push("LOWER(game_name) = LOWER(?)");
-            params.push(SqlValue::Text(game.clone()));
+            nav_game = Some(game.as_str());
         }
     }
 
     if let Some(game) = &query.game_filter {
         clauses.push("LOWER(game_name) = LOWER(?)");
-        params.push(SqlValue::Text(game.clone()));
+        filter_game = Some(game.as_str());
     }
 
     if query.saved_only {
         clauses.push("is_saved != 0");
     }
 
-    if clauses.is_empty() {
-        (String::new(), params)
+    let sql = if clauses.is_empty() {
+        String::new()
     } else {
-        (format!(" WHERE {}", clauses.join(" AND ")), params)
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+
+    ClipWhereClause {
+        sql,
+        search_pattern,
+        nav_game,
+        filter_game,
     }
 }
 

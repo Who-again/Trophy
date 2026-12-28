@@ -1038,11 +1038,11 @@ pub fn render_player(
         player_state.sync_frame_and_state(window);
     }
 
-    let thumbnail_cache = app.thumbnail_cache.clone();
+    let thumbnail_cache = &app.thumbnail_cache;
     let Some(player_state) = app.player.as_ref() else {
         return div().flex_1().h_full().into_any_element();
     };
-    let clip = player_state.clip.clone();
+    let clip = &player_state.clip;
 
     let duration = player_state.effective_duration(clip.duration_secs);
     let position = player_state.cached_player_state.position_secs.clamp(0.0, duration.max(0.0));
@@ -1057,7 +1057,7 @@ pub fn render_player(
     };
     let loop_playback = player_state.loop_playback;
     let current_image = player_state.current_render_image.clone();
-    let player_error = player_state.player_error.clone();
+    let player_error = player_state.player_error.as_deref();
     let audio_track_count = player_state
         .cached_player_state
         .audio_track_count
@@ -1070,25 +1070,25 @@ pub fn render_player(
     let track1_bounds = Rc::clone(&player_state.track1_bounds);
     let track2_bounds = Rc::clone(&player_state.track2_bounds);
 
-    let title = player_state.title.clone();
-    let game_name = player_state.game_name.clone();
-    let description = player_state.description.clone();
+    let title = player_state.title.as_str();
+    let game_name = player_state.game_name.as_str();
+    let description = player_state.description.as_str();
     let focused_field = player_state.focused_field;
     let field_selected_all = player_state.field_selected_all;
     let metadata_dirty = player_state.metadata_dirty;
     let metadata_saved_notice = player_state.metadata_saved_notice;
     let export_busy = player_state.export_busy;
-    let export_status = player_state.export_status.clone();
+    let export_status = player_state.export_status.as_ref();
     let delete_confirm_open = player_state.delete_confirm_open;
 
     let (left_clip_id, right_clip_id) = player_state.adjacent_ids;
 
     if is_fullscreen {
         return render_fullscreen_player(
-            &clip,
-            &title,
+            clip,
+            title,
             current_image,
-            &thumbnail_cache,
+            thumbnail_cache,
             player_error,
             playing,
             finished,
@@ -1102,14 +1102,14 @@ pub fn render_player(
         );
     }
 
-    let breadcrumb = render_breadcrumb(&clip, &title, &game_name, cx);
-    let preflight_banner = app.preflight_banner.clone();
-    let status_banner = app.status_banner.clone();
+    let breadcrumb = render_breadcrumb(clip, title, game_name, cx);
+    let preflight_banner = app.preflight_banner.as_deref();
+    let status_banner = app.status_banner.as_ref();
 
     let viewport = render_viewport(
-        &clip,
+        clip,
         current_image,
-        &thumbnail_cache,
+        thumbnail_cache,
         player_error,
         playing,
         finished,
@@ -1160,10 +1160,10 @@ pub fn render_player(
         cx,
     );
     let inspector_content = render_inspector(
-        &clip,
-        &title,
-        &game_name,
-        &description,
+        clip,
+        title,
+        game_name,
+        description,
         focused_field,
         field_selected_all,
         metadata_dirty,
@@ -1207,7 +1207,7 @@ pub fn render_player(
                 theme::DANGER_RED,
                 theme::DANGER_RED,
                 "Missing dependencies",
-                &msg,
+                msg,
                 None,
             ))
         })
@@ -1532,7 +1532,7 @@ fn render_fullscreen_player(
     title: &str,
     current_image: Option<Arc<RenderImage>>,
     thumbnail_cache: &Entity<LruThumbnailCache>,
-    player_error: Option<String>,
+    player_error: Option<&str>,
     playing: bool,
     finished: bool,
     position: f64,
@@ -1544,11 +1544,14 @@ fn render_fullscreen_player(
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
     let has_frame = current_image.is_some();
-    let thumb_path = clip
-        .thumbnail_path
-        .as_deref()
-        .map(PathBuf::from)
-        .filter(|path| path.is_file());
+    let thumb_path = (!has_frame)
+        .then(|| {
+            clip.thumbnail_path
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|path| path.is_file())
+        })
+        .flatten();
     let has_thumb = thumb_path.is_some();
     let safe_dur = if duration.is_finite() && duration > 0.0 {
         duration
@@ -1668,7 +1671,7 @@ fn render_fullscreen_player(
                                     .text_center()
                                     .text_size(px(11.0))
                                     .text_color(theme::color(theme::TEXT_SECONDARY))
-                                    .child(err),
+                                    .child(err.to_string()),
                             ),
                     )
                 })
@@ -1953,7 +1956,7 @@ fn render_viewport(
     clip: &Clip,
     current_image: Option<Arc<RenderImage>>,
     thumbnail_cache: &Entity<LruThumbnailCache>,
-    player_error: Option<String>,
+    player_error: Option<&str>,
     playing: bool,
     finished: bool,
     position: f64,
@@ -1961,11 +1964,14 @@ fn render_viewport(
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
     let has_frame = current_image.is_some();
-    let thumb_path = clip
-        .thumbnail_path
-        .as_deref()
-        .map(PathBuf::from)
-        .filter(|path| path.is_file());
+    let thumb_path = (!has_frame)
+        .then(|| {
+            clip.thumbnail_path
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|path| path.is_file())
+        })
+        .flatten();
     let has_thumb = thumb_path.is_some();
     let spec_label = format!(
         "{}×{} · {:.0} FPS · {}",
@@ -2048,7 +2054,7 @@ fn render_viewport(
                             .text_center()
                             .text_size(px(11.0))
                             .text_color(theme::color(theme::TEXT_SECONDARY))
-                            .child(err),
+                            .child(err.to_string()),
                     ),
             )
         })
@@ -2789,7 +2795,7 @@ fn render_inspector(
     metadata_dirty: bool,
     metadata_saved_notice: bool,
     export_busy: bool,
-    export_status: Option<StatusBanner>,
+    export_status: Option<&StatusBanner>,
     delete_confirm_open: bool,
     duration: f64,
     trim_start: f64,
@@ -2800,7 +2806,6 @@ fn render_inspector(
     let is_saved = clip.is_saved;
     let size_delta = format_size_delta(clip.size_bytes, clip.original_size_bytes);
     let can_trim = duration > 0.0 && (trim_end - trim_start) >= MIN_TRIM_SPAN_SECS.min(duration);
-    let file_path = PathBuf::from(&clip.file_path);
 
     let compression_badge = match clip.compression_status {
         CompressionStatus::Done => ("Compressed", theme::SUCCESS_GREEN),
@@ -3036,7 +3041,7 @@ fn render_inspector(
                 )
                 .when_some(
                     clip.compression_error
-                        .clone()
+                        .as_deref()
                         .filter(|_| clip.compression_status == CompressionStatus::Failed),
                     |el, err| {
                         el.child(
@@ -3046,7 +3051,7 @@ fn render_inspector(
                                 .bg(theme::with_alpha(theme::DANGER_RED, 0.12))
                                 .text_size(px(10.0))
                                 .text_color(theme::color(theme::DANGER_RED))
-                                .child(err),
+                                .child(err.to_string()),
                         )
                     },
                 ),
@@ -3257,8 +3262,14 @@ fn render_inspector(
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme::color(theme::TEXT_LABEL))
                         .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
-                        .on_click(cx.listener(move |_this, _, _, cx| {
-                            let path = file_path.clone();
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let Some(path) = this
+                                .player
+                                .as_ref()
+                                .map(|p| PathBuf::from(&p.clip.file_path))
+                            else {
+                                return;
+                            };
                             let bg = cx.background_executor().clone();
                             cx.spawn(async move |entity, cx| {
                                 let res = bg

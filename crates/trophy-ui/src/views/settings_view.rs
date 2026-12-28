@@ -807,15 +807,21 @@ pub fn render_settings(
         .as_ref()
         .is_some_and(|banner| banner.kind == BannerKind::Error);
     let (status_pill_color, status_pill_text) = if let Some(err) = &app.settings_state.save_error {
-        (theme::DANGER_RED, err.clone())
+        (theme::DANGER_RED, gpui::SharedString::from(err.clone()))
     } else if app.settings_state.keybind_error.is_some() {
-        (theme::DANGER_RED, "Keybind change not saved".to_string())
+        (
+            theme::DANGER_RED,
+            gpui::SharedString::new_static("Keybind change not saved"),
+        )
     } else if status_banner_is_error {
-        (theme::DANGER_RED, "Daemon error — see banner".to_string())
+        (
+            theme::DANGER_RED,
+            gpui::SharedString::new_static("Daemon error — see banner"),
+        )
     } else {
         (
             theme::SUCCESS_GREEN,
-            "Changes saved automatically".to_string(),
+            gpui::SharedString::new_static("Changes saved automatically"),
         )
     };
 
@@ -845,18 +851,18 @@ pub fn render_settings(
             }),
         )
         // Preflight missing-dependencies banner
-        .when_some(app.preflight_banner.clone(), |el, banner| {
+        .when_some(app.preflight_banner.as_deref(), |el, banner| {
             el.child(render_banner(
                 "settings-preflight-banner",
                 theme::DANGER_RED,
                 theme::DANGER_RED,
                 "Missing dependencies",
-                &banner,
+                banner,
                 None,
             ))
         })
         // Transient notice / daemon error banner (including KeybindError)
-        .when_some(app.status_banner.clone(), |el, banner| {
+        .when_some(app.status_banner.as_ref(), |el, banner| {
             let (bg_accent, text_accent, title) = status_banner_style(banner.kind);
             el.child(render_banner(
                 "settings-status-banner",
@@ -978,25 +984,20 @@ fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyEle
     let selected_encoder_warning = app
         .settings_state
         .encoder_availability(selected_encoder)
-        .and_then(|entry| (!entry.available).then(|| entry.reason.clone()).flatten());
+        .and_then(|entry| (!entry.available).then_some(entry.reason.as_deref()).flatten());
 
     let selected_discord_encoder = app.settings.discord_export_encoder;
     let discord_encoder_label = encoder_display_name(selected_discord_encoder);
     let selected_discord_encoder_warning = app
         .settings_state
         .encoder_availability(selected_discord_encoder)
-        .and_then(|entry| (!entry.available).then(|| entry.reason.clone()).flatten());
+        .and_then(|entry| (!entry.available).then_some(entry.reason.as_deref()).flatten());
 
     let res_open = app.settings_state.open_dropdown == Some(SettingsDropdown::Resolution);
     let fps_open = app.settings_state.open_dropdown == Some(SettingsDropdown::Fps);
     let enc_open = app.settings_state.open_dropdown == Some(SettingsDropdown::Encoder);
     let discord_enc_open =
         app.settings_state.open_dropdown == Some(SettingsDropdown::DiscordExportEncoder);
-
-    let encoder_rows: Vec<AnyElement> =
-        build_encoder_dropdown_rows(app, selected_encoder, "enc-opt", false, cx);
-    let discord_encoder_rows: Vec<AnyElement> =
-        build_encoder_dropdown_rows(app, selected_discord_encoder, "discord-enc-opt", true, cx);
 
     settings_card(
         "Recording & Encoder",
@@ -1047,40 +1048,44 @@ fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyEle
                                     cx.stop_propagation();
                                     toggle_dropdown(this, SettingsDropdown::Resolution, cx);
                                 }),
-                                div()
-                                    .absolute()
-                                    .top(px(38.0))
-                                    .left_0()
-                                    .occlude()
-                                    .w_full()
-                                    .min_w(px(180.0))
-                                    .py_1()
-                                    .rounded(px(6.0))
-                                    .bg(theme::color(theme::BG_CARD))
-                                    .border_1()
-                                    .border_color(theme::color(theme::BORDER_CONTROL))
-                                    .shadow_lg()
-                                    .flex()
-                                    .flex_col()
-                                    .children(RESOLUTION_OPTIONS.into_iter().map(|(opt, label)| {
-                                        dropdown_item(
-                                            format!("res-opt-{}", opt.as_str()),
-                                            label,
-                                            None,
-                                            opt == resolution,
-                                            cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.settings_state.open_dropdown = None;
-                                                if this.settings.resolution != opt {
-                                                    this.settings.resolution = opt;
-                                                    persist_settings(this, cx);
-                                                } else {
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        )
-                                    }))
-                                    .into_any_element(),
+                                || {
+                                    div()
+                                        .absolute()
+                                        .top(px(38.0))
+                                        .left_0()
+                                        .occlude()
+                                        .w_full()
+                                        .min_w(px(180.0))
+                                        .py_1()
+                                        .rounded(px(6.0))
+                                        .bg(theme::color(theme::BG_CARD))
+                                        .border_1()
+                                        .border_color(theme::color(theme::BORDER_CONTROL))
+                                        .shadow_lg()
+                                        .flex()
+                                        .flex_col()
+                                        .children(RESOLUTION_OPTIONS.into_iter().map(
+                                            |(opt, label)| {
+                                                dropdown_item(
+                                                    format!("res-opt-{}", opt.as_str()),
+                                                    label,
+                                                    None,
+                                                    opt == resolution,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.settings_state.open_dropdown = None;
+                                                        if this.settings.resolution != opt {
+                                                            this.settings.resolution = opt;
+                                                            persist_settings(this, cx);
+                                                        } else {
+                                                            cx.notify();
+                                                        }
+                                                    }),
+                                                )
+                                            },
+                                        ))
+                                        .into_any_element()
+                                },
                             ))
                             .child(field_hint("Scales at capture time via GSR -s")),
                     ),
@@ -1098,40 +1103,42 @@ fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyEle
                                 cx.stop_propagation();
                                 toggle_dropdown(this, SettingsDropdown::Fps, cx);
                             }),
-                            div()
-                                .absolute()
-                                .top(px(38.0))
-                                .right_0()
-                                .occlude()
-                                .w_full()
-                                .min_w(px(120.0))
-                                .py_1()
-                                .rounded(px(6.0))
-                                .bg(theme::color(theme::BG_CARD))
-                                .border_1()
-                                .border_color(theme::color(theme::BORDER_CONTROL))
-                                .shadow_lg()
-                                .flex()
-                                .flex_col()
-                                .children(FPS_OPTIONS.into_iter().map(|opt| {
-                                    dropdown_item(
-                                        format!("fps-opt-{opt}"),
-                                        &format!("{opt} FPS"),
-                                        None,
-                                        opt == fps,
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.settings_state.open_dropdown = None;
-                                            if this.settings.fps != opt {
-                                                this.settings.fps = opt;
-                                                persist_settings(this, cx);
-                                            } else {
-                                                cx.notify();
-                                            }
-                                        }),
-                                    )
-                                }))
-                                .into_any_element(),
+                            || {
+                                div()
+                                    .absolute()
+                                    .top(px(38.0))
+                                    .right_0()
+                                    .occlude()
+                                    .w_full()
+                                    .min_w(px(120.0))
+                                    .py_1()
+                                    .rounded(px(6.0))
+                                    .bg(theme::color(theme::BG_CARD))
+                                    .border_1()
+                                    .border_color(theme::color(theme::BORDER_CONTROL))
+                                    .shadow_lg()
+                                    .flex()
+                                    .flex_col()
+                                    .children(FPS_OPTIONS.into_iter().map(|opt| {
+                                        dropdown_item(
+                                            format!("fps-opt-{opt}"),
+                                            &format!("{opt} FPS"),
+                                            None,
+                                            opt == fps,
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.settings_state.open_dropdown = None;
+                                                if this.settings.fps != opt {
+                                                    this.settings.fps = opt;
+                                                    persist_settings(this, cx);
+                                                } else {
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        )
+                                    }))
+                                    .into_any_element()
+                            },
                         )),
                     ),
             ),
@@ -1147,30 +1154,35 @@ fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyEle
                     cx.stop_propagation();
                     toggle_dropdown(this, SettingsDropdown::Encoder, cx);
                 }),
-                div()
-                    .absolute()
-                    .top(px(38.0))
-                    .left_0()
-                    .occlude()
-                    .w_full()
-                    .min_w(px(280.0))
-                    .py_1()
-                    .rounded(px(6.0))
-                    .bg(theme::color(theme::BG_CARD))
-                    .border_1()
-                    .border_color(theme::color(theme::BORDER_CONTROL))
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .children(encoder_rows)
-                    .into_any_element(),
+                || {
+                    let encoder_rows =
+                        build_encoder_dropdown_rows(app, selected_encoder, "enc-opt", false, cx);
+
+                    div()
+                        .absolute()
+                        .top(px(38.0))
+                        .left_0()
+                        .occlude()
+                        .w_full()
+                        .min_w(px(280.0))
+                        .py_1()
+                        .rounded(px(6.0))
+                        .bg(theme::color(theme::BG_CARD))
+                        .border_1()
+                        .border_color(theme::color(theme::BORDER_CONTROL))
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .children(encoder_rows)
+                        .into_any_element()
+                },
             ))
             .when_some(selected_encoder_warning, |el, reason| {
                 el.child(
                     div()
                         .text_size(px(11.0))
                         .text_color(theme::color(theme::DANGER_RED))
-                        .child(reason),
+                        .child(reason.to_string()),
                 )
             })
             .when(app.settings_state.hardware_loading, |el| {
@@ -1188,23 +1200,33 @@ fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyEle
                     cx.stop_propagation();
                     toggle_dropdown(this, SettingsDropdown::DiscordExportEncoder, cx);
                 }),
-                div()
-                    .absolute()
-                    .top(px(38.0))
-                    .left_0()
-                    .occlude()
-                    .w_full()
-                    .min_w(px(280.0))
-                    .py_1()
-                    .rounded(px(6.0))
-                    .bg(theme::color(theme::BG_CARD))
-                    .border_1()
-                    .border_color(theme::color(theme::BORDER_CONTROL))
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .children(discord_encoder_rows)
-                    .into_any_element(),
+                || {
+                    let discord_encoder_rows = build_encoder_dropdown_rows(
+                        app,
+                        selected_discord_encoder,
+                        "discord-enc-opt",
+                        true,
+                        cx,
+                    );
+
+                    div()
+                        .absolute()
+                        .top(px(38.0))
+                        .left_0()
+                        .occlude()
+                        .w_full()
+                        .min_w(px(280.0))
+                        .py_1()
+                        .rounded(px(6.0))
+                        .bg(theme::color(theme::BG_CARD))
+                        .border_1()
+                        .border_color(theme::color(theme::BORDER_CONTROL))
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .children(discord_encoder_rows)
+                        .into_any_element()
+                },
             ))
             .when_some(selected_discord_encoder_warning, |el, reason| {
                 el.child(
@@ -1251,7 +1273,7 @@ fn build_encoder_dropdown_rows(
         .map(|&enc| {
             let entry = app.settings_state.encoder_availability(enc);
             let available = entry.map(|e| e.available).unwrap_or(true);
-            let reason = entry.and_then(|e| e.reason.clone());
+            let reason = entry.and_then(|e| e.reason.as_deref());
             let selected = enc == selected_encoder;
 
             if available {
@@ -1311,7 +1333,7 @@ fn build_encoder_dropdown_rows(
                     })
                     .into_any_element()
             } else {
-                let reason_text = reason.unwrap_or_else(|| "Unsupported on this system".to_string());
+                let reason_text = reason.unwrap_or("Unsupported on this system");
                 div()
                     .id(format!("{id_prefix}-disabled-{}", enc.as_str()))
                     .cursor_not_allowed()
@@ -1352,7 +1374,7 @@ fn build_encoder_dropdown_rows(
                         div()
                             .text_size(px(10.0))
                             .text_color(theme::color(theme::TEXT_MUTED))
-                            .child(reason_text),
+                            .child(reason_text.to_string()),
                     )
                     .into_any_element()
             }
@@ -1362,8 +1384,8 @@ fn build_encoder_dropdown_rows(
 
 fn render_keybinds_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
     let capturing = app.settings_state.capturing_keybind;
-    let save_kb = app.settings.save_clip_keybind.clone();
-    let toggle_kb = app.settings.toggle_replay_keybind.clone();
+    let save_kb = app.settings.save_clip_keybind.as_str();
+    let toggle_kb = app.settings.toggle_replay_keybind.as_str();
 
     settings_card(
         "Global Keybinds (Hyprland)",
@@ -1384,7 +1406,7 @@ fn render_keybinds_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElem
     .child(keybind_row(
         "save-clip",
         "Save Replay Clip",
-        &save_kb,
+        save_kb,
         capturing == Some(KeybindTarget::SaveClip),
         cx.listener(|this, _, window, cx| {
             commit_pending_if_focused(this, cx);
@@ -1406,7 +1428,7 @@ fn render_keybinds_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElem
     .child(keybind_row(
         "toggle-replay",
         "Toggle Replay On / Off",
-        &toggle_kb,
+        toggle_kb,
         capturing == Some(KeybindTarget::ToggleReplay),
         cx.listener(|this, _, window, cx| {
             commit_pending_if_focused(this, cx);
@@ -1425,12 +1447,12 @@ fn render_keybinds_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElem
             set_keybind(this, KeybindTarget::ToggleReplay, String::new(), cx);
         }),
     ))
-    .when_some(app.settings_state.keybind_error.clone(), |el, err| {
+    .when_some(app.settings_state.keybind_error.as_deref(), |el, err| {
         el.child(
             div()
                 .text_size(px(11.0))
                 .text_color(theme::color(theme::DANGER_RED))
-                .child(err),
+                .child(err.to_string()),
         )
     })
     .child(card_divider())
@@ -1461,33 +1483,22 @@ fn render_keybinds_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElem
 
 fn render_audio_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
     let separate = app.settings.separate_audio_tracks;
-    let desktop_id = app.settings.desktop_audio_device.clone();
-    let mic_id = app.settings.mic_audio_device.clone();
+    let desktop_id = app.settings.desktop_audio_device.as_str();
+    let mic_id = app.settings.mic_audio_device.as_str();
 
     let desktop_label = resolve_device_label(
-        &desktop_id,
+        desktop_id,
         "Default Output Sink",
         &app.settings_state.desktop_sinks,
     );
     let mic_label = resolve_device_label(
-        &mic_id,
+        mic_id,
         "Default Microphone",
         &app.settings_state.mic_sources,
     );
 
     let desktop_open = app.settings_state.open_dropdown == Some(SettingsDropdown::DesktopAudio);
     let mic_open = app.settings_state.open_dropdown == Some(SettingsDropdown::MicAudio);
-
-    let desktop_options = build_device_options(
-        "Default Output Sink",
-        &desktop_id,
-        &app.settings_state.desktop_sinks,
-    );
-    let mic_options = build_device_options(
-        "Default Microphone",
-        &mic_id,
-        &app.settings_state.mic_sources,
-    );
 
     settings_card(
         "Audio Separation (PipeWire)",
@@ -1513,46 +1524,55 @@ fn render_audio_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                 cx.stop_propagation();
                 toggle_dropdown(this, SettingsDropdown::DesktopAudio, cx);
             }),
-            div()
-                .id("desktop-audio-menu")
-                .absolute()
-                .top(px(38.0))
-                .left_0()
-                .occlude()
-                .w_full()
-                .min_w(px(280.0))
-                .max_h(px(240.0))
-                .overflow_y_scroll()
-                .py_1()
-                .rounded(px(6.0))
-                .bg(theme::color(theme::BG_CARD))
-                .border_1()
-                .border_color(theme::color(theme::BORDER_CONTROL))
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .children(desktop_options.into_iter().map(|opt| {
-                    let selected = opt.id == desktop_id;
-                    let sub = (opt.id != "default").then(|| opt.id.clone());
-                    let next_id = opt.id.clone();
-                    dropdown_item(
-                        format!("desk-opt-{}", opt.id),
-                        &opt.label,
-                        sub.as_deref(),
-                        selected,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.settings_state.open_dropdown = None;
-                            if this.settings.desktop_audio_device != next_id {
-                                this.settings.desktop_audio_device = next_id.clone();
-                                persist_settings(this, cx);
-                            } else {
-                                cx.notify();
-                            }
-                        }),
-                    )
-                }))
-                .into_any_element(),
+            || {
+                let desktop_options = build_device_options(
+                    "Default Output Sink",
+                    desktop_id,
+                    &app.settings_state.desktop_sinks,
+                );
+                div()
+                    .id("desktop-audio-menu")
+                    .absolute()
+                    .top(px(38.0))
+                    .left_0()
+                    .occlude()
+                    .w_full()
+                    .min_w(px(280.0))
+                    .max_h(px(240.0))
+                    .overflow_y_scroll()
+                    .py_1()
+                    .rounded(px(6.0))
+                    .bg(theme::color(theme::BG_CARD))
+                    .border_1()
+                    .border_color(theme::color(theme::BORDER_CONTROL))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .children(desktop_options.into_iter().map(|opt| {
+                        let selected = opt.id == desktop_id;
+                        let sub = (opt.id != "default").then(|| opt.id.clone());
+                        let item_id = format!("desk-opt-{}", opt.id);
+                        let label = opt.label;
+                        let next_id = opt.id;
+                        dropdown_item(
+                            item_id,
+                            &label,
+                            sub.as_deref(),
+                            selected,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.settings_state.open_dropdown = None;
+                                if this.settings.desktop_audio_device != next_id {
+                                    this.settings.desktop_audio_device = next_id.clone();
+                                    persist_settings(this, cx);
+                                } else {
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                    }))
+                    .into_any_element()
+            },
         )),
     )
     .child(
@@ -1566,46 +1586,55 @@ fn render_audio_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                         cx.stop_propagation();
                         toggle_dropdown(this, SettingsDropdown::MicAudio, cx);
                     }),
-                    div()
-                        .id("mic-audio-menu")
-                        .absolute()
-                        .top(px(38.0))
-                        .left_0()
-                        .occlude()
-                        .w_full()
-                        .min_w(px(280.0))
-                        .max_h(px(240.0))
-                        .overflow_y_scroll()
-                        .py_1()
-                        .rounded(px(6.0))
-                        .bg(theme::color(theme::BG_CARD))
-                        .border_1()
-                        .border_color(theme::color(theme::BORDER_CONTROL))
-                        .shadow_lg()
-                        .flex()
-                        .flex_col()
-                        .children(mic_options.into_iter().map(|opt| {
-                            let selected = opt.id == mic_id;
-                            let sub = (opt.id != "default").then(|| opt.id.clone());
-                            let next_id = opt.id.clone();
-                            dropdown_item(
-                                format!("mic-opt-{}", opt.id),
-                                &opt.label,
-                                sub.as_deref(),
-                                selected,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.settings_state.open_dropdown = None;
-                                    if this.settings.mic_audio_device != next_id {
-                                        this.settings.mic_audio_device = next_id.clone();
-                                        persist_settings(this, cx);
-                                    } else {
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                        }))
-                        .into_any_element(),
+                    || {
+                        let mic_options = build_device_options(
+                            "Default Microphone",
+                            mic_id,
+                            &app.settings_state.mic_sources,
+                        );
+                        div()
+                            .id("mic-audio-menu")
+                            .absolute()
+                            .top(px(38.0))
+                            .left_0()
+                            .occlude()
+                            .w_full()
+                            .min_w(px(280.0))
+                            .max_h(px(240.0))
+                            .overflow_y_scroll()
+                            .py_1()
+                            .rounded(px(6.0))
+                            .bg(theme::color(theme::BG_CARD))
+                            .border_1()
+                            .border_color(theme::color(theme::BORDER_CONTROL))
+                            .shadow_lg()
+                            .flex()
+                            .flex_col()
+                            .children(mic_options.into_iter().map(|opt| {
+                                let selected = opt.id == mic_id;
+                                let sub = (opt.id != "default").then(|| opt.id.clone());
+                                let item_id = format!("mic-opt-{}", opt.id);
+                                let label = opt.label;
+                                let next_id = opt.id;
+                                dropdown_item(
+                                    item_id,
+                                    &label,
+                                    sub.as_deref(),
+                                    selected,
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.settings_state.open_dropdown = None;
+                                        if this.settings.mic_audio_device != next_id {
+                                            this.settings.mic_audio_device = next_id.clone();
+                                            persist_settings(this, cx);
+                                        } else {
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
+                            }))
+                            .into_any_element()
+                    },
                 )
             } else {
                 div()
@@ -1701,14 +1730,14 @@ fn render_audio_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                         "Refresh Devices"
                     }),
             )
-            .when_some(app.settings_state.audio_probe_error.clone(), |el, err| {
+            .when_some(app.settings_state.audio_probe_error.as_deref(), |el, err| {
                 el.child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .text_size(px(10.0))
                         .text_color(theme::color(theme::DANGER_RED))
-                        .child(err),
+                        .child(err.to_string()),
                 )
             }),
     )
@@ -2234,7 +2263,7 @@ fn render_dropdown(
     label: &str,
     open: bool,
     on_toggle: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
-    menu: AnyElement,
+    menu: impl FnOnce() -> AnyElement,
 ) -> AnyElement {
     div()
         .relative()
@@ -2277,7 +2306,7 @@ fn render_dropdown(
                         .child("▾"),
                 ),
         )
-        .when(open, |el| el.child(deferred(menu).with_priority(1)))
+        .when(open, |el| el.child(deferred(menu()).with_priority(1)))
         .into_any_element()
 }
 

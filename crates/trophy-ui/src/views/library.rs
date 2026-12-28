@@ -182,18 +182,23 @@ pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                                                     .end
                                                     .saturating_mul(LIBRARY_GRID_COLS)
                                                     .min(clip_count);
-                                                let cards = this.page_cache.get_range(
+                                                this.page_cache.ensure_range_loaded(
                                                     &this.db,
                                                     &query_for_rows,
                                                     range_start,
                                                     range_end,
                                                 );
-                                                for card in &cards {
-                                                    if let Some(path) =
-                                                        card.valid_thumbnail_path.as_ref()
+                                                for idx in range_start..range_end {
+                                                    if let Some(card) =
+                                                        this.page_cache.get_loaded(idx)
                                                     {
-                                                        this.known_thumbnail_paths
-                                                            .insert(card.summary.id, path.clone());
+                                                        if let Some(path) =
+                                                            card.valid_thumbnail_path.as_ref()
+                                                        {
+                                                            this.known_thumbnail_paths
+                                                                .entry(card.summary.id)
+                                                                .or_insert_with(|| path.clone());
+                                                        }
                                                     }
                                                 }
                                                 let mut rows = Vec::with_capacity(range.len());
@@ -201,15 +206,10 @@ pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                                                 for row_ix in range {
                                                     let (start, end) =
                                                         library_row_slice(row_ix, clip_count);
-                                                    let local_start =
-                                                        start.saturating_sub(range_start);
-                                                    let local_end = end
-                                                        .saturating_sub(range_start)
-                                                        .min(cards.len());
-                                                    let row_cells: Vec<AnyElement> = cards
-                                                        [local_start..local_end]
-                                                        .iter()
-                                                        .map(|cached| {
+                                                    let row_cells: Vec<AnyElement> = (start..end)
+                                                        .filter_map(|idx| {
+                                                            let cached =
+                                                                this.page_cache.get_loaded(idx)?;
                                                             let clip = &cached.summary;
                                                             let progress = this
                                                                 .compression_progress
@@ -232,12 +232,14 @@ pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                                                                 in_bulk_mode,
                                                                 cx,
                                                             );
-                                                            div()
-                                                                .flex_none()
-                                                                .w(px(cell_w))
-                                                                .h(px(cell_h))
-                                                                .child(card)
-                                                                .into_any_element()
+                                                            Some(
+                                                                div()
+                                                                    .flex_none()
+                                                                    .w(px(cell_w))
+                                                                    .h(px(cell_h))
+                                                                    .child(card)
+                                                                    .into_any_element(),
+                                                            )
                                                         })
                                                         .collect();
 
@@ -541,18 +543,18 @@ pub(crate) fn render_banner(
 }
 
 fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
-    let active_game = app.filter.active_game().map(str::to_string);
-    let active_game_label = active_game
-        .clone()
-        .unwrap_or_else(|| "All Games".to_string());
+    let active_game = app.filter.active_game();
+    let active_game_label = match active_game {
+        Some(name) => gpui::SharedString::from(name.to_string()),
+        None => gpui::SharedString::new_static("All Games"),
+    };
     let sort_label = match app.filter.sort {
         SortOrder::Newest => "Newest",
         SortOrder::Oldest => "Oldest",
         SortOrder::Largest => "Largest",
     };
 
-    let game_options: Vec<String> = app.games.iter().map(|g| g.game_name.clone()).collect();
-    let search_text = app.filter.search.clone();
+    let search_text = app.filter.search.as_str();
     let search_focused = app.search_focused;
     let saved_only = app.filter.saved_only;
     let replay_active = app.status.replay_active;
@@ -628,7 +630,7 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                                         .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.45))
                                         .text_size(px(12.0))
                                         .text_color(theme::color(theme::TEXT_PRIMARY))
-                                        .child(search_text.clone()),
+                                        .child(search_text.to_string()),
                                 ),
                         )
                     },
@@ -649,14 +651,16 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                                 })
                                 .child(if search_text.is_empty() {
                                     if search_focused {
-                                        "|".to_string()
+                                        gpui::SharedString::new_static("|")
                                     } else {
-                                        "Search clips, games, notes...".to_string()
+                                        gpui::SharedString::new_static(
+                                            "Search clips, games, notes...",
+                                        )
                                     }
                                 } else if search_focused {
-                                    format!("{search_text}|")
+                                    gpui::SharedString::from(format!("{search_text}|"))
                                 } else {
-                                    search_text.clone()
+                                    gpui::SharedString::from(search_text.to_string())
                                 }),
                         )
                     },
@@ -750,12 +754,12 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                                         cx.notify();
                                     }),
                                 ))
-                                .children(game_options.into_iter().map(|game| {
-                                    let selected = active_game.as_deref() == Some(&game);
-                                    let click_game = game.clone();
+                                .children(app.games.iter().map(|game| {
+                                    let selected = active_game == Some(game.game_name.as_str());
+                                    let click_game = game.game_name.clone();
                                     dropdown_option(
-                                        format!("game-opt-{game}"),
-                                        &game,
+                                        format!("game-opt-{}", game.game_name),
+                                        &game.game_name,
                                         selected,
                                         cx.listener(move |this, _, _, cx| {
                                             this.filter
