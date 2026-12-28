@@ -1,20 +1,19 @@
 use std::ops::Range;
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use gpui::{
     container_query, deferred, div, img, prelude::*, px, relative, uniform_list, AnyElement,
-    Context, FontWeight, IntoElement, MouseButton, ObjectFit, Window,
+    Context, Entity, FontWeight, IntoElement, MouseButton, ObjectFit, Window,
 };
 use trophy_core::ipc::DaemonRequest;
-use trophy_core::models::{Clip, CompressionStatus};
+use trophy_core::models::{ClipSummary, CompressionStatus};
 
 use crate::app::{
-    bulk_save_target_state, filter_and_sort_clips, format_bytes, format_duration,
-    format_relative_time, status_banner_style, NavFilter, Route, SortOrder, StatusBanner,
-    TrophyApp,
+    format_bytes, format_duration, format_relative_time, status_banner_style, NavFilter, Route,
+    SortOrder, StatusBanner, TrophyApp,
 };
 use crate::theme;
+use crate::thumbnail_cache::LruThumbnailCache;
 
 pub const LIBRARY_GRID_COLS: usize = 5;
 pub const LIBRARY_VISIBLE_ROWS: usize = 4;
@@ -60,12 +59,6 @@ pub fn compute_library_cell_size(container_width: f32, container_height: f32) ->
 }
 
 pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<TrophyApp>) -> AnyElement {
-    let filtered: Rc<Vec<Clip>> = Rc::new(
-        filter_and_sort_clips(&app.clips, &app.filter)
-            .into_iter()
-            .cloned()
-            .collect(),
-    );
     let heading = match &app.filter.nav {
         NavFilter::All => "All Clips".to_string(),
         NavFilter::Saved => "Saved Clips".to_string(),
@@ -77,17 +70,18 @@ pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
         || app.filter.saved_only
         || app.filter.nav != NavFilter::All;
 
-    let clip_count = filtered.len();
-    let total_count = app.clips.len();
+    let clip_count = app.filtered_clip_count;
+    let total_count = app.stats.total_count;
     let row_count = library_row_count(clip_count);
     if row_count <= LIBRARY_VISIBLE_ROWS {
         app.reset_library_scroll();
     }
 
-    let header_el = render_library_header(app, &heading, &filtered, cx);
+    let header_el = render_library_header(app, &heading, clip_count, cx);
     let scroll_handle = app.library_scroll_handle.clone();
     let entity = cx.entity().clone();
-    let filtered_for_grid = Rc::clone(&filtered);
+    let query = app.filter.to_clip_query();
+    let thumbnail_cache = app.thumbnail_cache.clone();
 
     div()
         .flex_1()
@@ -170,7 +164,8 @@ pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                             el.child(render_empty_state(total_count == 0, has_active_filters))
                         })
                         .when(row_count > 0, |el| {
-                            let clips_for_rows = Rc::clone(&filtered_for_grid);
+                            let query_for_rows = query.clone();
+                            let cache_for_rows = thumbnail_cache.clone();
                             let entity_for_rows = entity.clone();
                             el.child(
                                 div().flex_1().min_h_0().w_full().overflow_hidden().child(
@@ -181,17 +176,41 @@ pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                                             entity_for_rows.update(cx, |this, cx| {
                                                 let in_bulk_mode = this.is_bulk_selecting();
                                                 let hovered_id = this.hovered_clip_id;
+                                                let range_start =
+                                                    range.start.saturating_mul(LIBRARY_GRID_COLS);
+                                                let range_end = range
+                                                    .end
+                                                    .saturating_mul(LIBRARY_GRID_COLS)
+                                                    .min(clip_count);
+                                                let cards = this.page_cache.get_range(
+                                                    &this.db,
+                                                    &query_for_rows,
+                                                    range_start,
+                                                    range_end,
+                                                );
+                                                for card in &cards {
+                                                    if let Some(path) =
+                                                        card.valid_thumbnail_path.as_ref()
+                                                    {
+                                                        this.known_thumbnail_paths
+                                                            .insert(card.summary.id, path.clone());
+                                                    }
+                                                }
                                                 let mut rows = Vec::with_capacity(range.len());
 
                                                 for row_ix in range {
-                                                    let (start, end) = library_row_slice(
-                                                        row_ix,
-                                                        clips_for_rows.len(),
-                                                    );
-                                                    let row_cells: Vec<AnyElement> = clips_for_rows
-                                                        [start..end]
+                                                    let (start, end) =
+                                                        library_row_slice(row_ix, clip_count);
+                                                    let local_start =
+                                                        start.saturating_sub(range_start);
+                                                    let local_end = end
+                                                        .saturating_sub(range_start)
+                                                        .min(cards.len());
+                                                    let row_cells: Vec<AnyElement> = cards
+                                                        [local_start..local_end]
                                                         .iter()
-                                                        .map(|clip| {
+                                                        .map(|cached| {
+                                                            let clip = &cached.summary;
                                                             let progress = this
                                                                 .compression_progress
                                                                 .get(&clip.id)
@@ -203,6 +222,10 @@ pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                                                                 hovered_id == Some(clip.id);
                                                             let card = render_clip_card(
                                                                 clip,
+                                                                cached
+                                                                    .valid_thumbnail_path
+                                                                    .clone(),
+                                                                &cache_for_rows,
                                                                 progress,
                                                                 is_selected,
                                                                 is_hovered,
@@ -249,15 +272,11 @@ pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
 fn render_library_header(
     app: &TrophyApp,
     heading: &str,
-    filtered: &[Clip],
+    clip_count: usize,
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
-    let clip_count = filtered.len();
-    let selected_count = filtered
-        .iter()
-        .filter(|clip| app.selected_clip_ids.contains(&clip.id))
-        .count();
-    let target_saved = bulk_save_target_state(&app.clips, &app.selected_clip_ids);
+    let selected_count = app.selected_clip_ids.len();
+    let target_saved = app.bulk_save_target_saved;
 
     div()
         .w_full()
@@ -843,6 +862,7 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                                     cx.listener(|this, _, _, cx| {
                                         this.filter.sort = SortOrder::Newest;
                                         this.sort_dropdown_open = false;
+                                        this.sync_filter_view();
                                         this.reset_library_scroll();
                                         cx.notify();
                                     }),
@@ -854,6 +874,7 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                                     cx.listener(|this, _, _, cx| {
                                         this.filter.sort = SortOrder::Oldest;
                                         this.sort_dropdown_open = false;
+                                        this.sync_filter_view();
                                         this.reset_library_scroll();
                                         cx.notify();
                                     }),
@@ -865,6 +886,7 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                                     cx.listener(|this, _, _, cx| {
                                         this.filter.sort = SortOrder::Largest;
                                         this.sort_dropdown_open = false;
+                                        this.sync_filter_view();
                                         this.reset_library_scroll();
                                         cx.notify();
                                     }),
@@ -939,8 +961,11 @@ fn dropdown_option(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_clip_card(
-    clip: &Clip,
+    clip: &ClipSummary,
+    thumb_path: Option<PathBuf>,
+    thumbnail_cache: &Entity<LruThumbnailCache>,
     compression_pct: Option<u8>,
     is_selected: bool,
     is_hovered: bool,
@@ -950,11 +975,6 @@ fn render_clip_card(
     let clip_id = clip.id;
     let is_saved = clip.is_saved;
     let show_select_circle = in_bulk_mode || is_hovered || is_selected;
-    let thumb_path = clip
-        .thumbnail_path
-        .as_deref()
-        .map(PathBuf::from)
-        .filter(|path| path.is_file());
     let has_thumb = thumb_path.is_some();
     let track_badge = if clip.audio_track_count >= 2 {
         format!("{} TRK", clip.audio_track_count)
@@ -1021,7 +1041,12 @@ fn render_clip_card(
                 .bg(theme::color(theme::BG_VIEWPORT))
                 .overflow_hidden()
                 .when_some(thumb_path, |el, path| {
-                    el.child(img(path).size_full().object_fit(ObjectFit::Cover))
+                    el.child(
+                        img(path)
+                            .image_cache(thumbnail_cache)
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
                 })
                 .when(!has_thumb, |el| {
                     el.child(

@@ -14,7 +14,8 @@ pub const MAX_VOLUME: f32 = 1.5;
 
 const MAX_AUDIO_TRACKS: usize = 2;
 const BRANCH_QUEUE_MAX_TIME_NS: u64 = 3_000_000_000;
-const BRANCH_QUEUE_MAX_BYTES: u32 = 32 * 1024 * 1024;
+const BRANCH_QUEUE_MAX_BYTES: u32 = 8 * 1024 * 1024;
+const VIDEOCONVERT_THREADS: u32 = 4;
 
 static GST_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 
@@ -390,7 +391,7 @@ fn attach_video_branch(
     let queue = make_branch_queue("video_queue")?;
     let decodebin = make_element("decodebin", "video_decodebin")?;
     let videoconvert = make_element("videoconvert", "video_convert")?;
-    videoconvert.set_property("n-threads", 0u32);
+    videoconvert.set_property("n-threads", VIDEOCONVERT_THREADS);
     let capsfilter = gst::ElementFactory::make("capsfilter")
         .name("video_capsfilter")
         .property("caps", &bgra_caps)
@@ -951,6 +952,16 @@ impl Drop for GStreamerPlayer {
         if self.shutdown_started.swap(true, Ordering::AcqRel) {
             return;
         }
+        {
+            let mut guard = lock_state(&self.state);
+            guard.audio_mixer = None;
+            guard.volume_elements = [None, None];
+        }
+        *self
+            .latest_frame
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+
         let pipeline = self.pipeline.clone();
         if std::thread::Builder::new()
             .name("trophy-gst-teardown".to_string())

@@ -1,18 +1,24 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    div, prelude::*, Context, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent,
+    div, prelude::*, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent,
     MouseUpEvent, Render, RenderImage, UniformListScrollHandle, Window,
 };
 use trophy_core::db::Database;
 use trophy_core::ipc::{DaemonEvent, DaemonRequest, DaemonResponse, DaemonStatus};
-use trophy_core::models::{AppSettings, Clip, CompressionStatus, GameSummary};
+use trophy_core::models::{
+    AppSettings, Clip, ClipNavFilter, ClipQuery, ClipSortOrder, CompressionStatus, GameSummary,
+    LibraryStats,
+};
 
 use crate::daemon_client::DaemonClient;
+use crate::library_pages::LibraryPageCache;
 use crate::theme;
+use crate::thumbnail_cache::{LruThumbnailCache, DEFAULT_THUMBNAIL_CACHE_CAPACITY};
 use crate::views::{library, player_view, settings_view, sidebar};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +73,27 @@ impl LibraryFilter {
             NavFilter::Game(game) => Some(game.as_str()),
             NavFilter::All | NavFilter::Saved | NavFilter::Compressing => None,
         })
+    }
+
+    pub fn to_clip_query(&self) -> ClipQuery {
+        let nav = match &self.nav {
+            NavFilter::All => ClipNavFilter::All,
+            NavFilter::Saved => ClipNavFilter::Saved,
+            NavFilter::Compressing => ClipNavFilter::Compressing,
+            NavFilter::Game(g) => ClipNavFilter::Game(g.clone()),
+        };
+        let sort = match self.sort {
+            SortOrder::Newest => ClipSortOrder::Newest,
+            SortOrder::Oldest => ClipSortOrder::Oldest,
+            SortOrder::Largest => ClipSortOrder::Largest,
+        };
+        ClipQuery {
+            search: self.search.clone(),
+            nav,
+            game_filter: self.game_filter.clone(),
+            saved_only: self.saved_only,
+            sort,
+        }
     }
 }
 
@@ -369,9 +396,13 @@ pub struct TrophyApp {
     pub settings: AppSettings,
     pub daemon: Option<DaemonClient>,
     pub status: DaemonStatus,
-    pub clips: Vec<Clip>,
+    pub stats: LibraryStats,
+    pub filtered_clip_count: usize,
     pub games: Vec<GameSummary>,
     pub filter: LibraryFilter,
+    pub page_cache: LibraryPageCache,
+    pub thumbnail_cache: Entity<LruThumbnailCache>,
+    pub known_thumbnail_paths: HashMap<i64, PathBuf>,
     pub route: Route,
     pub compression_progress: HashMap<i64, u8>,
     pub preflight_banner: Option<String>,
@@ -390,6 +421,7 @@ pub struct TrophyApp {
     pub library_scroll_handle: UniformListScrollHandle,
     pub hovered_clip_id: Option<i64>,
     pub selected_clip_ids: HashSet<i64>,
+    pub bulk_save_target_saved: bool,
     pub bulk_delete_confirm: bool,
 }
 
@@ -419,8 +451,12 @@ impl TrophyApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = db.load_settings().unwrap_or_default();
-        let clips = db.list_clips().unwrap_or_default();
+        let filter = LibraryFilter::default();
+        let query = filter.to_clip_query();
+        let stats = db.library_stats().unwrap_or_default();
+        let filtered_clip_count = db.count_clips(&query).unwrap_or(stats.total_count);
         let games = db.list_games().unwrap_or_default();
+        let thumbnail_cache = LruThumbnailCache::new(DEFAULT_THUMBNAIL_CACHE_CAPACITY, cx);
         let preflight_banner = format_missing_deps_banner(&initial_status.missing_deps);
         let status_banner = initial_error
             .or_else(|| {
@@ -439,9 +475,13 @@ impl TrophyApp {
             settings,
             daemon,
             status: initial_status,
-            clips,
+            stats,
+            filtered_clip_count,
             games,
-            filter: LibraryFilter::default(),
+            filter,
+            page_cache: LibraryPageCache::default(),
+            thumbnail_cache,
+            known_thumbnail_paths: HashMap::new(),
             route: Route::Library,
             compression_progress: HashMap::new(),
             preflight_banner,
@@ -460,10 +500,41 @@ impl TrophyApp {
             library_scroll_handle: UniformListScrollHandle::new(),
             hovered_clip_id: None,
             selected_clip_ids: HashSet::new(),
+            bulk_save_target_saved: true,
             bulk_delete_confirm: false,
         };
         app.start_event_listener(cx);
         app
+    }
+
+    pub fn sync_filter_view(&mut self) {
+        let query = self.filter.to_clip_query();
+        self.filtered_clip_count = self.db.count_clips(&query).unwrap_or(0);
+        self.page_cache.invalidate();
+        if !self.selected_clip_ids.is_empty() {
+            let visible_ids: HashSet<i64> = self
+                .db
+                .list_clip_ids(&query)
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            self.selected_clip_ids.retain(|id| visible_ids.contains(id));
+            if self.selected_clip_ids.is_empty() {
+                self.bulk_delete_confirm = false;
+                self.bulk_save_target_saved = true;
+            } else {
+                self.refresh_bulk_save_target();
+            }
+        }
+    }
+
+    pub fn refresh_bulk_save_target(&mut self) {
+        if self.selected_clip_ids.is_empty() {
+            self.bulk_save_target_saved = true;
+            return;
+        }
+        let ids: Vec<i64> = self.selected_clip_ids.iter().copied().collect();
+        self.bulk_save_target_saved = self.db.any_unsaved_in_ids(&ids).unwrap_or(true);
     }
 
     pub fn refresh_library(&mut self, cx: &mut Context<Self>) {
@@ -471,40 +542,49 @@ impl TrophyApp {
             self.settings = settings;
             self.settings_state.sync_drafts_from_settings(&self.settings);
         }
-        match self.db.list_clips() {
-            Ok(clips) => {
-                self.compression_progress.retain(|clip_id, _| {
-                    clips.iter().any(|c| {
-                        c.id == *clip_id
-                            && matches!(
-                                c.compression_status,
-                                CompressionStatus::Queued | CompressionStatus::Compressing
-                            )
-                    })
-                });
-                self.clips = clips;
-                self.selected_clip_ids
-                    .retain(|id| self.clips.iter().any(|c| c.id == *id));
-                if self.selected_clip_ids.is_empty() {
-                    self.bulk_delete_confirm = false;
-                }
-                if self
-                    .hovered_clip_id
-                    .is_some_and(|id| !self.clips.iter().any(|c| c.id == id))
-                {
-                    self.hovered_clip_id = None;
+        match self.db.library_stats() {
+            Ok(stats) => {
+                self.stats = stats;
+                if stats.compressing_count == 0 {
+                    self.compression_progress.clear();
+                } else if !self.compression_progress.is_empty() {
+                    if let Ok(comp_ids) = self.db.list_compressing_clip_ids() {
+                        let active: HashSet<i64> = comp_ids.into_iter().collect();
+                        self.compression_progress.retain(|id, _| active.contains(id));
+                    }
                 }
             }
             Err(err) => {
                 self.status_banner = Some(StatusBanner::error(format!(
-                    "Failed to load clips: {err}"
+                    "Failed to load library stats: {err}"
                 )));
             }
         }
         if let Ok(games) = self.db.list_games() {
             self.games = games;
         }
+        self.sync_filter_view();
+        if let Some(hovered_id) = self.hovered_clip_id {
+            if self.db.get_clip(hovered_id).ok().flatten().is_none() {
+                self.hovered_clip_id = None;
+            }
+        }
+        if let Some(player_state) = self.player.as_mut() {
+            let query = self.filter.to_clip_query();
+            player_state.adjacent_ids = self
+                .db
+                .get_adjacent_clip_ids(&query, player_state.clip_id)
+                .unwrap_or((None, None));
+        }
         cx.notify();
+    }
+
+    pub fn evict_clip_thumbnail(&mut self, clip_id: i64, cx: &mut Context<Self>) {
+        if let Some(path) = self.known_thumbnail_paths.remove(&clip_id) {
+            self.thumbnail_cache.update(cx, |cache, cx| {
+                cache.remove_path(&path, None, cx);
+            });
+        }
     }
 
     pub fn apply_daemon_event(&mut self, event: DaemonEvent, cx: &mut Context<Self>) {
@@ -529,10 +609,10 @@ impl TrophyApp {
                 self.refresh_library(cx);
             }
             DaemonEvent::ClipUpdated { clip_id } => {
+                self.evict_clip_thumbnail(clip_id, cx);
                 self.refresh_library(cx);
                 if self.player.as_ref().is_some_and(|p| p.clip_id == clip_id) {
-                    if let Some(updated_clip) = self.clips.iter().find(|c| c.id == clip_id).cloned()
-                    {
+                    if let Ok(Some(updated_clip)) = self.db.get_clip(clip_id) {
                         if let Some(player_state) = self.player.as_mut() {
                             if let Some(old_img) = player_state.reload_from_clip(&updated_clip) {
                                 cx.drop_image(old_img.clone(), None);
@@ -544,6 +624,7 @@ impl TrophyApp {
                 }
             }
             DaemonEvent::ClipDeleted { clip_id } | DaemonEvent::ClipPruned { clip_id } => {
+                self.evict_clip_thumbnail(clip_id, cx);
                 self.refresh_library(cx);
                 if self.player.as_ref().is_some_and(|p| p.clip_id == clip_id) {
                     self.close_active_player_without_window(cx);
@@ -558,9 +639,8 @@ impl TrophyApp {
             }
             DaemonEvent::CompressionProgress { clip_id, percent } => {
                 self.compression_progress.insert(clip_id, percent.min(100));
-                if let Some(clip) = self.clips.iter_mut().find(|c| c.id == clip_id) {
-                    clip.compression_status = CompressionStatus::Compressing;
-                }
+                self.page_cache
+                    .update_compression_status(clip_id, CompressionStatus::Compressing);
                 cx.notify();
             }
             DaemonEvent::CompressionFinished { clip_id } => {
@@ -598,8 +678,15 @@ impl TrophyApp {
         self.clear_bulk_selection();
         self.search_focus.focus(window, cx);
 
+        let leaving_library = self.route == Route::Library && route != Route::Library;
         let leaving_settings = self.route == Route::Settings && route != Route::Settings;
         let entering_settings = self.route != Route::Settings && route == Route::Settings;
+        if leaving_library {
+            self.thumbnail_cache.update(cx, |cache, cx| {
+                cache.clear(Some(window), cx);
+            });
+            self.known_thumbnail_paths.clear();
+        }
         if leaving_settings {
             settings_view::on_leave_settings(self, cx);
         }
@@ -612,6 +699,7 @@ impl TrophyApp {
 
         if active_clip_id != target_clip_id {
             let mut preserve_fullscreen = false;
+            let mut reused_client = None;
             if self.player.is_some() {
                 self.save_player_metadata(cx);
                 self.player_poll_generation.fetch_add(1, Ordering::AcqRel);
@@ -623,7 +711,12 @@ impl TrophyApp {
                             self.exit_fullscreen_pending = true;
                         }
                     }
-                    old_player.close_player(window);
+                    if target_clip_id.is_some() {
+                        old_player.drop_current_image(window);
+                        reused_client = old_player.take_client();
+                    } else {
+                        old_player.close_player(window);
+                    }
                 }
                 if self.exit_fullscreen_pending && window.is_fullscreen() {
                     window.toggle_fullscreen();
@@ -632,8 +725,18 @@ impl TrophyApp {
             }
 
             if let Some(clip_id) = target_clip_id {
-                if let Some(clip) = self.clips.iter().find(|c| c.id == clip_id).cloned() {
-                    let mut next_player = player_view::PlayerViewState::open(&clip);
+                if let Ok(Some(clip)) = self.db.get_clip(clip_id) {
+                    let query = self.filter.to_clip_query();
+                    let adjacent_ids = self
+                        .db
+                        .get_adjacent_clip_ids(&query, clip_id)
+                        .unwrap_or((None, None));
+                    let mut next_player =
+                        player_view::PlayerViewState::open_with_existing_client(
+                            clip,
+                            adjacent_ids,
+                            reused_client,
+                        );
                     next_player.is_fullscreen = preserve_fullscreen;
                     self.player = Some(next_player);
                     self.route = Route::Player(clip_id);
@@ -648,6 +751,8 @@ impl TrophyApp {
                     cx.notify();
                     return;
                 }
+                // Drop reused client if target clip no longer exists.
+                drop(reused_client);
                 if preserve_fullscreen && window.is_fullscreen() {
                     window.toggle_fullscreen();
                 }
@@ -701,16 +806,15 @@ impl TrophyApp {
             .update_metadata(clip_id, &title, &game_name, &description)
         {
             Ok(()) => {
-                if let Some(clip) = self.clips.iter_mut().find(|c| c.id == clip_id) {
-                    clip.title = title.clone();
-                    clip.game_name = game_name.clone();
-                    clip.description = description.clone();
-                }
+                self.page_cache.invalidate();
                 if let Ok(games) = self.db.list_games() {
                     self.games = games;
                 }
                 if let Some(p) = self.player.as_mut() {
                     if p.clip_id == clip_id {
+                        p.clip.title = title.clone();
+                        p.clip.game_name = game_name.clone();
+                        p.clip.description = description.clone();
                         p.title = title;
                         p.game_name = game_name;
                         p.metadata_dirty = false;
@@ -851,15 +955,28 @@ impl TrophyApp {
     }
 
     pub fn toggle_saved(&mut self, clip_id: i64, cx: &mut Context<Self>) {
-        let Some(current) = self.clips.iter().find(|c| c.id == clip_id).map(|c| c.is_saved) else {
+        let Some(current) = self
+            .db
+            .get_clip(clip_id)
+            .ok()
+            .flatten()
+            .map(|c| c.is_saved)
+        else {
             return;
         };
         let next = !current;
         match self.db.set_saved(clip_id, next) {
             Ok(()) => {
-                if let Some(clip) = self.clips.iter_mut().find(|c| c.id == clip_id) {
-                    clip.is_saved = next;
+                if let Ok(stats) = self.db.library_stats() {
+                    self.stats = stats;
                 }
+                if let Some(p) = self.player.as_mut() {
+                    if p.clip_id == clip_id {
+                        p.clip.is_saved = next;
+                    }
+                }
+                self.page_cache.update_saved_status(clip_id, next);
+                self.sync_filter_view();
             }
             Err(err) => {
                 self.status_banner = Some(StatusBanner::error(format!(
@@ -884,16 +1001,13 @@ impl TrophyApp {
 
     pub fn clear_bulk_selection(&mut self) {
         self.selected_clip_ids.clear();
+        self.bulk_save_target_saved = true;
         self.bulk_delete_confirm = false;
         self.hovered_clip_id = None;
     }
 
     pub fn prune_selection_to_active_filter(&mut self) {
-        let visible = filter_and_sort_clips(&self.clips, &self.filter);
-        prune_selected_ids(&mut self.selected_clip_ids, &visible);
-        if self.selected_clip_ids.is_empty() {
-            self.bulk_delete_confirm = false;
-        }
+        self.sync_filter_view();
     }
 
     pub fn toggle_clip_selection(
@@ -905,16 +1019,18 @@ impl TrophyApp {
         if !self.selected_clip_ids.remove(&clip_id) {
             self.selected_clip_ids.insert(clip_id);
         }
+        self.refresh_bulk_save_target();
         self.bulk_delete_confirm = false;
         self.search_focus.focus(window, cx);
         cx.notify();
     }
 
     pub fn select_all_filtered_clips(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let visible = filter_and_sort_clips(&self.clips, &self.filter);
-        for clip in visible {
-            self.selected_clip_ids.insert(clip.id);
+        let query = self.filter.to_clip_query();
+        for id in self.db.list_clip_ids(&query).unwrap_or_default() {
+            self.selected_clip_ids.insert(id);
         }
+        self.refresh_bulk_save_target();
         self.bulk_delete_confirm = false;
         self.search_focus.focus(window, cx);
         cx.notify();
@@ -930,12 +1046,20 @@ impl TrophyApp {
 
         let (updated, first_err) = apply_bulk_saved_to_db(&self.db, &ids, saved);
         for clip_id in &updated {
-            if let Some(clip) = self.clips.iter_mut().find(|c| c.id == *clip_id) {
-                clip.is_saved = saved;
+            self.page_cache.update_saved_status(*clip_id, saved);
+            if let Some(p) = self.player.as_mut() {
+                if p.clip_id == *clip_id {
+                    p.clip.is_saved = saved;
+                }
             }
         }
+        if let Ok(stats) = self.db.library_stats() {
+            self.stats = stats;
+        }
         self.selected_clip_ids.clear();
+        self.bulk_save_target_saved = true;
         self.bulk_delete_confirm = false;
+        self.sync_filter_view();
 
         self.status_banner = Some(if let Some(err) = first_err {
             StatusBanner::error(format!(

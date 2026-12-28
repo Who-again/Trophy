@@ -38,6 +38,10 @@ fn build_window_options(bounds: Bounds<Pixels>) -> WindowOptions {
 }
 
 fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--player-worker") {
+        return trophy_ui::player_worker::run_worker_main();
+    }
+
     let trophy_paths = paths::default_paths();
     let db = Arc::new(
         Database::open(&trophy_paths.db_path()).with_context(|| {

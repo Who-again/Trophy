@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use gpui::{
     canvas, container_query, div, img, prelude::*, px, relative, AnyElement, Bounds, Context,
-    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels,
-    RenderImage, Window,
+    Entity, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit,
+    Pixels, RenderImage, Window,
 };
 use image::{Frame, RgbaImage};
 use trophy_core::ipc::DaemonRequest;
@@ -17,10 +17,10 @@ use crate::app::{
     apply_text_backspace, apply_text_delete, apply_text_insert, apply_text_select_all,
     format_bytes, status_banner_style, BannerKind, Route, StatusBanner, TrophyApp,
 };
-use crate::player::{
-    clamp_volume, GStreamerPlayer, PlayerState, TrackMixState, VideoFrame, MAX_VOLUME,
-};
+use crate::player::{clamp_volume, PlayerState, TrackMixState, VideoFrame, MAX_VOLUME};
+use crate::player_client::PlayerClient;
 use crate::theme;
+use crate::thumbnail_cache::LruThumbnailCache;
 
 pub const MIN_TRIM_SPAN_SECS: f64 = 0.5;
 const STEP_SECS: f64 = 5.0;
@@ -126,9 +126,11 @@ pub fn resolve_pending_action_on_update(
 
 pub struct PlayerViewState {
     pub clip_id: i64,
+    pub clip: Clip,
+    pub adjacent_ids: (Option<i64>, Option<i64>),
     pub file_path: String,
     pub media_fingerprint: ClipMediaFingerprint,
-    pub player: Option<GStreamerPlayer>,
+    pub player: Option<PlayerClient>,
     pub player_error: Option<String>,
     pub current_render_image: Option<Arc<RenderImage>>,
     pub title: String,
@@ -156,45 +158,78 @@ pub struct PlayerViewState {
 
 impl PlayerViewState {
     pub fn open(clip: &Clip) -> Self {
+        Self::open_with_existing_client(clip.clone(), (None, None), None)
+    }
+
+    pub fn open_with_existing_client(
+        clip: Clip,
+        adjacent_ids: (Option<i64>, Option<i64>),
+        existing_client: Option<PlayerClient>,
+    ) -> Self {
         let path = PathBuf::from(&clip.file_path);
-        let (player, player_error, cached_player_state) =
-            match GStreamerPlayer::open(&path, clip.audio_track_count) {
-                Ok(player) => {
-                    let snapshot = player.snapshot();
-                    let err = snapshot.error.clone();
-                    (Some(player), err, snapshot)
+        let client_res = match existing_client {
+            Some(client) if client.is_alive() => {
+                let mix = TrackMixState::new(clip.audio_track_count);
+                let (t1v, t1m) = mix.track_values(0);
+                let (t2v, t2m) = mix.track_values(1);
+                match client.switch_clip(
+                    &path,
+                    clip.audio_track_count,
+                    clip.trim_start_secs,
+                    clip.trim_end_secs,
+                    false,
+                    t1v,
+                    t1m,
+                    t2v,
+                    t2m,
+                ) {
+                    Ok(()) => Ok(client),
+                    Err(_) => {
+                        drop(client);
+                        PlayerClient::open(&path, clip.audio_track_count)
+                    }
                 }
-                Err(err) => {
-                    let mix = TrackMixState::new(clip.audio_track_count);
-                    let (t1v, t1m) = mix.track_values(0);
-                    let (t2v, t2m) = mix.track_values(1);
-                    let msg = format!("{err:#}");
-                    let fallback = PlayerState {
-                        playing: false,
-                        finished: false,
-                        position_secs: 0.0,
-                        duration_secs: clip.duration_secs.max(0.0),
-                        audio_track_count: clip.audio_track_count,
-                        trim_start: clip.trim_start_secs,
-                        trim_end: clip.trim_end_secs,
-                        loop_playback: false,
-                        track1_volume: t1v,
-                        track1_muted: t1m,
-                        track2_volume: t2v,
-                        track2_muted: t2m,
-                        error: Some(msg.clone()),
-                    };
-                    (None, Some(msg), fallback)
-                }
-            };
+            }
+            _ => PlayerClient::open(&path, clip.audio_track_count),
+        };
+
+        let (player, player_error, cached_player_state) = match client_res {
+            Ok(player) => {
+                let snapshot = player.snapshot();
+                let err = snapshot.error.clone();
+                (Some(player), err, snapshot)
+            }
+            Err(err) => {
+                let mix = TrackMixState::new(clip.audio_track_count);
+                let (t1v, t1m) = mix.track_values(0);
+                let (t2v, t2m) = mix.track_values(1);
+                let msg = format!("{err:#}");
+                let fallback = PlayerState {
+                    playing: false,
+                    finished: false,
+                    position_secs: 0.0,
+                    duration_secs: clip.duration_secs.max(0.0),
+                    audio_track_count: clip.audio_track_count,
+                    trim_start: clip.trim_start_secs,
+                    trim_end: clip.trim_end_secs,
+                    loop_playback: false,
+                    track1_volume: t1v,
+                    track1_muted: t1m,
+                    track2_volume: t2v,
+                    track2_muted: t2m,
+                    error: Some(msg.clone()),
+                };
+                (None, Some(msg), fallback)
+            }
+        };
 
         let duration = clip.duration_secs.max(cached_player_state.duration_secs);
-        let (trim_start, trim_end) = initial_trim_bounds(clip, duration);
+        let (trim_start, trim_end) = initial_trim_bounds(&clip, duration);
 
         let mut state = Self {
             clip_id: clip.id,
             file_path: clip.file_path.clone(),
-            media_fingerprint: ClipMediaFingerprint::from_clip(clip),
+            media_fingerprint: ClipMediaFingerprint::from_clip(&clip),
             player,
             player_error,
             current_render_image: None,
@@ -219,9 +254,16 @@ impl PlayerViewState {
             timeline_bounds: Rc::new(Cell::new(Bounds::default())),
             track1_bounds: Rc::new(Cell::new(Bounds::default())),
             track2_bounds: Rc::new(Cell::new(Bounds::default())),
+            clip,
+            adjacent_ids,
         };
         state.sync_trim_to_player();
         state
+    }
+
+    pub fn take_client(&mut self) -> Option<PlayerClient> {
+        self.active_drag = None;
+        self.player.take()
     }
 
     pub fn effective_duration(&self, clip_duration: f64) -> f64 {
@@ -258,7 +300,7 @@ impl PlayerViewState {
     }
 
     pub fn frame_notify(&self) -> Option<Arc<tokio::sync::Notify>> {
-        self.player.as_ref().map(GStreamerPlayer::frame_notify)
+        self.player.as_ref().map(PlayerClient::frame_notify)
     }
 
     pub fn sync_frame_and_state(&mut self, window: &mut Window) {
@@ -298,6 +340,7 @@ impl PlayerViewState {
     }
 
     pub fn reload_from_clip(&mut self, clip: &Clip) -> Option<Arc<RenderImage>> {
+        self.clip = clip.clone();
         let media_changed = self.media_fingerprint.differs_from(clip);
         let old_image = if media_changed {
             let old_image = self.current_render_image.take();
@@ -307,43 +350,63 @@ impl PlayerViewState {
             let prev_track2_muted = self.cached_player_state.track2_muted;
             let prev_loop = self.loop_playback;
 
-            // Release old GStreamer pipeline before re-opening the updated file.
-            self.player = None;
             self.file_path = clip.file_path.clone();
             self.media_fingerprint = ClipMediaFingerprint::from_clip(clip);
 
-            match GStreamerPlayer::open(Path::new(&clip.file_path), clip.audio_track_count) {
-                Ok(mut player) => {
-                    player.set_track_volume(0, prev_track1_vol);
-                    player.set_track_muted(0, prev_track1_muted);
-                    if clip.audio_track_count >= 2 {
-                        player.set_track_volume(1, prev_track2_vol);
-                        player.set_track_muted(1, prev_track2_muted);
-                    }
-                    let duration = clip.duration_secs.max(player.snapshot().duration_secs);
-                    let (trim_start, trim_end) = initial_trim_bounds(clip, duration);
-                    self.trim_start = trim_start;
-                    self.trim_end = trim_end;
-                    self.loop_playback = prev_loop;
-                    player.set_trim_loop(
+            let (trim_start, trim_end) = initial_trim_bounds(clip, clip.duration_secs);
+            self.trim_start = trim_start;
+            self.trim_end = trim_end;
+            self.loop_playback = prev_loop;
+
+            let switch_res = match self.player.as_ref() {
+                Some(client) if client.is_alive() => client
+                    .switch_clip(
+                        Path::new(&clip.file_path),
+                        clip.audio_track_count,
                         (trim_start > 0.0).then_some(trim_start),
                         (trim_end > 0.0).then_some(trim_end),
                         prev_loop,
-                    );
-                    let snapshot = player.snapshot();
-                    self.player_error = snapshot.error.clone();
-                    self.cached_player_state = snapshot;
-                    self.player = Some(player);
+                        prev_track1_vol,
+                        prev_track1_muted,
+                        prev_track2_vol,
+                        prev_track2_muted,
+                    )
+                    .map(|()| None),
+                _ => PlayerClient::open(Path::new(&clip.file_path), clip.audio_track_count)
+                    .map(|mut player| {
+                        player.set_track_volume(0, prev_track1_vol);
+                        player.set_track_muted(0, prev_track1_muted);
+                        if clip.audio_track_count >= 2 {
+                            player.set_track_volume(1, prev_track2_vol);
+                            player.set_track_muted(1, prev_track2_muted);
+                        }
+                        player.set_trim_loop(
+                            (trim_start > 0.0).then_some(trim_start),
+                            (trim_end > 0.0).then_some(trim_end),
+                            prev_loop,
+                        );
+                        Some(player)
+                    }),
+            };
+
+            match switch_res {
+                Ok(new_client) => {
+                    if let Some(player) = new_client {
+                        self.player = Some(player);
+                    }
+                    if let Some(player) = self.player.as_ref() {
+                        let snapshot = player.snapshot();
+                        self.player_error = snapshot.error.clone();
+                        self.cached_player_state = snapshot;
+                    }
                 }
                 Err(err) => {
                     let msg = format!("{err:#}");
+                    self.player = None;
                     self.player_error = Some(msg.clone());
                     self.cached_player_state.error = Some(msg);
                     self.cached_player_state.duration_secs = clip.duration_secs.max(0.0);
                     self.cached_player_state.audio_track_count = clip.audio_track_count;
-                    let (trim_start, trim_end) = initial_trim_bounds(clip, clip.duration_secs);
-                    self.trim_start = trim_start;
-                    self.trim_end = trim_end;
                 }
             }
             self.post_seek_boost_ticks = 10;
@@ -841,12 +904,7 @@ pub fn handle_mouse_move(
     event: &MouseMoveEvent,
     cx: &mut Context<TrophyApp>,
 ) {
-    let Some(clip_duration) = app
-        .player
-        .as_ref()
-        .and_then(|p| app.clips.iter().find(|c| c.id == p.clip_id))
-        .map(|c| c.duration_secs)
-    else {
+    let Some(clip_duration) = app.player.as_ref().map(|p| p.clip.duration_secs) else {
         return;
     };
     let Some(player_state) = app.player.as_mut() else {
@@ -953,7 +1011,7 @@ pub fn render_player(
     window: &mut Window,
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
-    let Some(clip_id) = app.player.as_ref().map(|p| p.clip_id) else {
+    if app.player.is_none() {
         return div()
             .flex_1()
             .h_full()
@@ -965,27 +1023,17 @@ pub fn render_player(
             .text_color(theme::color(theme::TEXT_SECONDARY))
             .child("Clip not loaded.")
             .into_any_element();
-    };
-
-    let Some(clip) = app.clips.iter().find(|c| c.id == clip_id).cloned() else {
-        return div()
-            .flex_1()
-            .h_full()
-            .bg(theme::color(theme::BG_CANVAS))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child("Clip no longer exists.")
-            .into_any_element();
-    };
+    }
 
     if let Some(player_state) = app.player.as_mut() {
         player_state.sync_frame_and_state(window);
     }
 
+    let thumbnail_cache = app.thumbnail_cache.clone();
     let Some(player_state) = app.player.as_ref() else {
         return div().flex_1().h_full().into_any_element();
     };
+    let clip = player_state.clip.clone();
 
     let duration = player_state.effective_duration(clip.duration_secs);
     let position = player_state.cached_player_state.position_secs.clamp(0.0, duration.max(0.0));
@@ -1024,13 +1072,14 @@ pub fn render_player(
     let export_status = player_state.export_status.clone();
     let delete_confirm_open = player_state.delete_confirm_open;
 
-    let (left_clip_id, right_clip_id) = adjacent_clip_ids(&app.clips, &app.filter, clip_id);
+    let (left_clip_id, right_clip_id) = player_state.adjacent_ids;
 
     if is_fullscreen {
         return render_fullscreen_player(
             &clip,
             &title,
             current_image,
+            &thumbnail_cache,
             player_error,
             playing,
             finished,
@@ -1051,6 +1100,7 @@ pub fn render_player(
     let viewport = render_viewport(
         &clip,
         current_image,
+        &thumbnail_cache,
         player_error,
         playing,
         finished,
@@ -1508,6 +1558,7 @@ fn render_fullscreen_player(
     clip: &Clip,
     title: &str,
     current_image: Option<Arc<RenderImage>>,
+    thumbnail_cache: &Entity<LruThumbnailCache>,
     player_error: Option<String>,
     playing: bool,
     finished: bool,
@@ -1598,7 +1649,13 @@ fn render_fullscreen_player(
                 })
                 .when(!has_frame, |el| {
                     el.when_some(thumb_path, |el, path| {
-                        el.child(img(path).size_full().object_fit(ObjectFit::Contain).opacity(0.45))
+                        el.child(
+                            img(path)
+                                .image_cache(thumbnail_cache)
+                                .size_full()
+                                .object_fit(ObjectFit::Contain)
+                                .opacity(0.45),
+                        )
                     })
                     .when(!has_thumb && player_error.is_none(), |el| {
                         el.child(
@@ -1800,8 +1857,7 @@ fn render_fullscreen_player(
                                 let clip_dur = this
                                     .player
                                     .as_ref()
-                                    .and_then(|p| this.clips.iter().find(|c| c.id == p.clip_id))
-                                    .map(|c| c.duration_secs)
+                                    .map(|p| p.clip.duration_secs)
                                     .unwrap_or(0.0);
                                 if let Some(player_state) = this.player.as_mut() {
                                     let dur = player_state.effective_duration(clip_dur);
@@ -1923,6 +1979,7 @@ fn render_fullscreen_player(
 fn render_viewport(
     clip: &Clip,
     current_image: Option<Arc<RenderImage>>,
+    thumbnail_cache: &Entity<LruThumbnailCache>,
     player_error: Option<String>,
     playing: bool,
     finished: bool,
@@ -1972,7 +2029,13 @@ fn render_viewport(
         })
         .when(!has_frame, |el| {
             el.when_some(thumb_path, |el, path| {
-                el.child(img(path).size_full().object_fit(ObjectFit::Contain).opacity(0.45))
+                el.child(
+                    img(path)
+                        .image_cache(thumbnail_cache)
+                        .size_full()
+                        .object_fit(ObjectFit::Contain)
+                        .opacity(0.45),
+                )
             })
             .when(!has_thumb && player_error.is_none(), |el| {
                 el.child(
@@ -2287,8 +2350,7 @@ fn render_playback_and_trim_card(
                         let clip_dur = this
                             .player
                             .as_ref()
-                            .and_then(|p| this.clips.iter().find(|c| c.id == p.clip_id))
-                            .map(|c| c.duration_secs)
+                            .map(|p| p.clip.duration_secs)
                             .unwrap_or(0.0);
                         if let Some(player_state) = this.player.as_mut() {
                             let dur = player_state.effective_duration(clip_dur);
@@ -3517,13 +3579,8 @@ fn detail_row(label: &'static str, value: String) -> AnyElement {
 }
 
 fn start_discord_export(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
-    let Some((clip_id, params)) = app.player.as_ref().map(|p| {
-        let clip_dur = app
-            .clips
-            .iter()
-            .find(|c| c.id == p.clip_id)
-            .map(|c| c.duration_secs)
-            .unwrap_or(0.0);
+    let Some((clip_id, clip, params)) = app.player.as_ref().map(|p| {
+        let clip_dur = p.clip.duration_secs;
         let dur = p.effective_duration(clip_dur);
         let end = if p.trim_end > p.trim_start {
             p.trim_end
@@ -3539,12 +3596,8 @@ fn start_discord_export(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
             track2_muted: p.cached_player_state.track2_muted,
             audio_track_count: p.cached_player_state.audio_track_count,
         };
-        (p.clip_id, params)
+        (p.clip_id, p.clip.clone(), params)
     }) else {
-        return;
-    };
-
-    let Some(clip) = app.clips.iter().find(|c| c.id == clip_id).cloned() else {
         return;
     };
 

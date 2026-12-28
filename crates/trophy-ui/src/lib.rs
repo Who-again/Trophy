@@ -1,5 +1,10 @@
 pub mod app;
 pub mod daemon_client;
+pub mod library_pages;
 pub mod player;
+pub mod player_client;
+pub mod player_shm;
+pub mod player_worker;
 pub mod theme;
+pub mod thumbnail_cache;
 pub mod views;

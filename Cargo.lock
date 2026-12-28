@@ -5468,6 +5468,8 @@ dependencies = [
  "image",
  "libc",
  "rfd",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "trophy-core",

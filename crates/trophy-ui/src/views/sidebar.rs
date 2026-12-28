@@ -2,10 +2,10 @@ use gpui::{
     div, prelude::*, px, AnyElement, Context, FontWeight, IntoElement, MouseButton, Window,
 };
 use trophy_core::ipc::DaemonRequest;
-use trophy_core::models::{CompressionStatus, Encoder};
+use trophy_core::models::Encoder;
 
 use crate::app::{
-    compute_unsaved_storage_bytes, format_bytes, format_keybind_parts, NavFilter, Route, TrophyApp,
+    format_bytes, format_keybind_parts, NavFilter, Route, TrophyApp,
 };
 use crate::theme;
 
@@ -13,20 +13,11 @@ const SIDEBAR_WIDTH: f32 = 260.0;
 const BYTES_PER_GB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<TrophyApp>) -> AnyElement {
-    let total_count = app.clips.len();
-    let saved_count = app.clips.iter().filter(|c| c.is_saved).count();
-    let compressing_count = app
-        .clips
-        .iter()
-        .filter(|c| {
-            matches!(
-                c.compression_status,
-                CompressionStatus::Queued | CompressionStatus::Compressing
-            )
-        })
-        .count();
+    let total_count = app.stats.total_count;
+    let saved_count = app.stats.saved_count;
+    let compressing_count = app.stats.compressing_count;
 
-    let unsaved_bytes = compute_unsaved_storage_bytes(&app.clips);
+    let unsaved_bytes = app.stats.unsaved_bytes;
     let max_bytes = app.settings.max_unsaved_gb.saturating_mul(1024 * 1024 * 1024);
     let usage_ratio = if max_bytes > 0 {
         (unsaved_bytes as f64 / max_bytes as f64).clamp(0.0, 1.0)
@@ -281,6 +272,7 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                             cx.listener(|this, _, window, cx| {
                                 this.filter.select_sidebar_nav(NavFilter::All);
                                 this.clear_bulk_selection();
+                                this.sync_filter_view();
                                 this.reset_library_scroll();
                                 this.navigate(Route::Library, window, cx);
                             }),
@@ -294,6 +286,7 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                             cx.listener(|this, _, window, cx| {
                                 this.filter.select_sidebar_nav(NavFilter::Saved);
                                 this.clear_bulk_selection();
+                                this.sync_filter_view();
                                 this.reset_library_scroll();
                                 this.navigate(Route::Library, window, cx);
                             }),
@@ -307,6 +300,7 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                             cx.listener(|this, _, window, cx| {
                                 this.filter.select_sidebar_nav(NavFilter::Compressing);
                                 this.clear_bulk_selection();
+                                this.sync_filter_view();
                                 this.reset_library_scroll();
                                 this.navigate(Route::Library, window, cx);
                             }),
@@ -344,6 +338,7 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                                     this.filter
                                         .select_sidebar_nav(NavFilter::Game(click_name.clone()));
                                     this.clear_bulk_selection();
+                                    this.sync_filter_view();
                                     this.reset_library_scroll();
                                     this.navigate(Route::Library, window, cx);
                                 }),
