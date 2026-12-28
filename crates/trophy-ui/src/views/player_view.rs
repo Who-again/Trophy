@@ -3562,6 +3562,7 @@ fn start_discord_export(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
             track2_volume: p.cached_player_state.track2_volume,
             track2_muted: p.cached_player_state.track2_muted,
             audio_track_count: p.cached_player_state.audio_track_count,
+            max_size_mb: app.settings.discord_limit_mb,
         };
         (p.clip_id, p.clip.clone(), params)
     }) else {
@@ -3570,13 +3571,16 @@ fn start_discord_export(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
 
     let input_path = PathBuf::from(&clip.file_path);
     let output_path = discord_export_output_path(&clip);
+    let limit_mb = params.max_size_mb;
 
     if let Some(p) = app.player.as_mut() {
         if p.export_busy {
             return;
         }
         p.export_busy = true;
-        p.export_status = Some(StatusBanner::notice("Encoding Discord MP4 (< 10 MB)..."));
+        p.export_status = Some(StatusBanner::notice(format!(
+            "Encoding Discord MP4 (< {limit_mb} MB)..."
+        )));
     }
     cx.notify();
 

@@ -776,6 +776,7 @@ mod tests {
             auto_prune_enabled: false,
             max_unsaved_gb: 25,
             max_unsaved_days: 30,
+            discord_limit_mb: 50,
         };
         db.save_settings(&modified).unwrap();
         let reloaded = db.load_settings().unwrap();

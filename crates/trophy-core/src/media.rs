@@ -10,12 +10,16 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::models::{CompressionPreset, Encoder};
+use crate::models::{
+    CompressionPreset, Encoder, MAX_DISCORD_LIMIT_MB, MIN_DISCORD_LIMIT_MB,
+};
 
-const DISCORD_TARGET_BYTES: f64 = 9_500_000.0;
-const DISCORD_MAX_BYTES: u64 = 10_000_000;
+/// Share of the size cap the encoder aims for. The rest absorbs container overhead
+/// and bitrate overshoot.
+const DISCORD_TARGET_RATIO: f64 = 0.95;
 const DISCORD_MIN_VIDEO_BITRATE_KBPS: u32 = 250;
 const DISCORD_AUDIO_BITRATE_KBPS: u32 = 96;
+const DISCORD_MAX_ENCODE_ATTEMPTS: u32 = 3;
 const VERIFY_DURATION_TOLERANCE_SECS: f64 = 1.0;
 pub const TAIL_TRIM_TOLERANCE_SECS: f64 = 0.15;
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -42,6 +46,8 @@ pub struct DiscordExportParams {
     pub track2_volume: f32,
     pub track2_muted: bool,
     pub audio_track_count: u32,
+    /// Size cap for the exported file, in MB (1 MB = 1,000,000 bytes).
+    pub max_size_mb: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -209,16 +215,24 @@ pub fn generate_thumbnail(video_path: &Path, thumb_path: &Path, duration_secs: f
     Ok(())
 }
 
-/// Computes the target video bitrate (kbps) to fit a clip into Discord's 9.5 MB budget.
+/// Converts a user-facing MB cap to bytes, clamped to the supported range.
+fn discord_max_bytes(max_size_mb: u32) -> u64 {
+    u64::from(max_size_mb.clamp(MIN_DISCORD_LIMIT_MB, MAX_DISCORD_LIMIT_MB)) * 1_000_000
+}
+
+/// Computes the target video bitrate (kbps) to fit a clip under `max_size_mb`.
 pub fn compute_discord_video_bitrate_kbps(
     duration_secs: f64,
     audio_bitrate_kbps: u32,
+    max_size_mb: u32,
 ) -> Result<u32> {
     if !duration_secs.is_finite() || duration_secs <= 0.0 {
         bail!("clip duration must be a positive finite number, got {duration_secs}");
     }
 
-    let total_kbps = (DISCORD_TARGET_BYTES * 8.0) / duration_secs / 1000.0;
+    let max_bytes = discord_max_bytes(max_size_mb);
+    let target_bytes = max_bytes as f64 * DISCORD_TARGET_RATIO;
+    let total_kbps = (target_bytes * 8.0) / duration_secs / 1000.0;
     let video_kbps = total_kbps - f64::from(audio_bitrate_kbps);
     let floored = if video_kbps.is_finite() && video_kbps > 0.0 {
         video_kbps.floor().min(f64::from(u32::MAX)) as u32
@@ -228,7 +242,8 @@ pub fn compute_discord_video_bitrate_kbps(
 
     if floored < DISCORD_MIN_VIDEO_BITRATE_KBPS {
         bail!(
-            "clip duration ({duration_secs:.1}s) is too long to fit under 10 MB at acceptable quality ({floored} kbps video < {DISCORD_MIN_VIDEO_BITRATE_KBPS} kbps minimum); try a shorter trim"
+            "clip duration ({duration_secs:.1}s) is too long to fit under {} MB at acceptable quality ({floored} kbps video < {DISCORD_MIN_VIDEO_BITRATE_KBPS} kbps minimum); try a shorter trim or raise the size limit in Settings",
+            max_bytes / 1_000_000
         );
     }
 
@@ -507,7 +522,7 @@ pub fn trim_clip(
     Ok(())
 }
 
-/// Exports a trimmed H.264 + stereo AAC `.mp4` (`+faststart`) sized for Discord's 10 MB limit.
+/// Exports a trimmed H.264 + stereo AAC `.mp4` (`+faststart`) kept under `params.max_size_mb`.
 pub fn export_discord(input: &Path, output: &Path, params: &DiscordExportParams) -> Result<u64> {
     let duration_secs = validate_trim_range(params.start_secs, params.end_secs)?;
     let audio_filter = build_discord_audio_filter(params);
@@ -516,9 +531,50 @@ pub fn export_discord(input: &Path, output: &Path, params: &DiscordExportParams)
     } else {
         0
     };
-    let video_bitrate_kbps = compute_discord_video_bitrate_kbps(duration_secs, effective_audio_kbps)?;
+    let mut video_kbps = compute_discord_video_bitrate_kbps(
+        duration_secs,
+        effective_audio_kbps,
+        params.max_size_mb,
+    )?;
 
-    let start_arg = format!("{:.3}", params.start_secs);
+    // x264 can overshoot its bitrate on short or very busy clips. When the file
+    // lands over the cap, scale the bitrate down by the overshoot and encode again.
+    let max_bytes = discord_max_bytes(params.max_size_mb);
+    let target_bytes = max_bytes as f64 * DISCORD_TARGET_RATIO;
+    let mut attempt = 1;
+    loop {
+        let size_bytes = encode_discord_mp4(
+            input,
+            output,
+            params.start_secs,
+            duration_secs,
+            audio_filter.as_deref(),
+            video_kbps,
+        )?;
+        if size_bytes >= max_bytes && attempt < DISCORD_MAX_ENCODE_ATTEMPTS {
+            let scaled = f64::from(video_kbps) * target_bytes / size_bytes as f64;
+            video_kbps = (scaled as u32).max(1);
+            attempt += 1;
+            continue;
+        }
+        if let Err(err) = ensure_discord_size_limit(size_bytes, params.max_size_mb) {
+            remove_file_if_present(output);
+            return Err(err);
+        }
+        return Ok(size_bytes);
+    }
+}
+
+/// Runs one ffmpeg pass of the Discord export and returns the output size.
+fn encode_discord_mp4(
+    input: &Path,
+    output: &Path,
+    start_secs: f64,
+    duration_secs: f64,
+    audio_filter: Option<&str>,
+    video_bitrate_kbps: u32,
+) -> Result<u64> {
+    let start_arg = format!("{:.3}", start_secs);
     let duration_arg = format!("{duration_secs:.3}");
     let video_bitrate_arg = format!("{video_bitrate_kbps}k");
     let bufsize_arg = format!("{}k", u64::from(video_bitrate_kbps).saturating_mul(2));
@@ -540,7 +596,7 @@ pub fn export_discord(input: &Path, output: &Path, params: &DiscordExportParams)
     if let Some(filter) = audio_filter {
         cmd.args([
             "-filter_complex",
-            &filter,
+            filter,
             "-map",
             "0:v:0",
             "-map",
@@ -594,20 +650,18 @@ pub fn export_discord(input: &Path, output: &Path, params: &DiscordExportParams)
     let size_bytes = std::fs::metadata(output)
         .with_context(|| format!("Discord export not found at {}", output.display()))?
         .len();
-    if let Err(err) = ensure_discord_size_limit(size_bytes) {
-        remove_file_if_present(output);
-        return Err(err);
-    }
     Ok(size_bytes)
 }
 
-fn ensure_discord_size_limit(size_bytes: u64) -> Result<()> {
+fn ensure_discord_size_limit(size_bytes: u64, max_size_mb: u32) -> Result<()> {
+    let max_bytes = discord_max_bytes(max_size_mb);
     if size_bytes == 0 {
         bail!("Discord export produced an empty file; try a shorter trim or retry");
     }
-    if size_bytes >= DISCORD_MAX_BYTES {
+    if size_bytes >= max_bytes {
         bail!(
-            "exported file ({size_bytes} bytes) exceeded the 10 MB Discord limit; try a shorter trim"
+            "exported file ({size_bytes} bytes) exceeded the {} MB limit; try a shorter trim",
+            max_bytes / 1_000_000
         );
     }
     Ok(())
@@ -1038,33 +1092,38 @@ mod tests {
 
     #[test]
     fn discord_bitrate_rejects_excessively_long_clip() {
-        let err = compute_discord_video_bitrate_kbps(600.0, 96).unwrap_err();
+        let err = compute_discord_video_bitrate_kbps(600.0, 96, 10).unwrap_err();
         let msg = err.to_string().to_lowercase();
         assert!(
             msg.contains("shorter") || msg.contains("trim"),
             "expected error suggesting a shorter trim, got: {err}"
         );
 
-        let bps = compute_discord_video_bitrate_kbps(20.0, 96).unwrap();
+        let bps = compute_discord_video_bitrate_kbps(20.0, 96, 10).unwrap();
         assert!(bps > 3000, "expected bitrate > 3000 kbps, got {bps}");
+
+        // A bigger cap buys proportionally more bitrate, and rescues long clips.
+        let bps_20 = compute_discord_video_bitrate_kbps(20.0, 96, 20).unwrap();
+        assert!(bps_20 > bps * 2 - 1, "20 MB gave {bps_20}, 10 MB gave {bps}");
+        assert!(compute_discord_video_bitrate_kbps(600.0, 96, 50).is_ok());
     }
 
     #[test]
     fn discord_size_limit_rejects_empty_and_oversized_exports() {
-        let empty_err = ensure_discord_size_limit(0).unwrap_err().to_string();
+        let empty_err = ensure_discord_size_limit(0, 20).unwrap_err().to_string();
         assert!(
             empty_err.to_lowercase().contains("empty"),
             "expected empty-file error, got: {empty_err}"
         );
 
-        assert!(ensure_discord_size_limit(1).is_ok());
-        assert!(ensure_discord_size_limit(DISCORD_MAX_BYTES - 1).is_ok());
+        assert!(ensure_discord_size_limit(1, 20).is_ok());
+        assert!(ensure_discord_size_limit(19_999_999, 20).is_ok());
 
-        for oversized in [DISCORD_MAX_BYTES, DISCORD_MAX_BYTES + 123_456] {
-            let err = ensure_discord_size_limit(oversized).unwrap_err().to_string();
+        for oversized in [20_000_000, 20_123_456] {
+            let err = ensure_discord_size_limit(oversized, 20).unwrap_err().to_string();
             assert!(
-                err.contains("10 MB") && err.to_lowercase().contains("shorter trim"),
-                "expected 10 MB / shorter trim error for {oversized}, got: {err}"
+                err.contains("20 MB") && err.to_lowercase().contains("shorter trim"),
+                "expected 20 MB / shorter trim error for {oversized}, got: {err}"
             );
         }
     }
@@ -1086,6 +1145,7 @@ mod tests {
                 track2_volume: 0.8,
                 track2_muted: false,
                 audio_track_count: 2,
+                max_size_mb: 20,
             },
         )
         .unwrap();
@@ -1106,12 +1166,44 @@ mod tests {
                 track2_volume: 1.0,
                 track2_muted: false,
                 audio_track_count: 1,
+                max_size_mb: 20,
             },
         )
         .unwrap();
         assert!(one_size > 0 && one_size < 10_000_000);
         let one_probe = probe_clip(&one_out).unwrap();
         assert_eq!(one_probe.audio_track_count, 1);
+    }
+
+    #[test]
+    fn discord_export_stays_under_cap_for_short_noisy_clips() {
+        let dir = TempDir::new().unwrap();
+        let input = dir.path().join("noise.mkv");
+        let status = Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("color=gray:s=1280x720:r=60,noise=alls=100:allf=t+u")
+            .args(["-t", "2", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "14"])
+            .arg(&input)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let size = export_discord(
+            &input,
+            &dir.path().join("noise.mp4"),
+            &DiscordExportParams {
+                start_secs: 0.0,
+                end_secs: 2.0,
+                track1_volume: 1.0,
+                track1_muted: false,
+                track2_volume: 1.0,
+                track2_muted: false,
+                audio_track_count: 0,
+                max_size_mb: 5,
+            },
+        )
+        .unwrap();
+        assert!(size < 5_000_000, "got {size} bytes");
     }
 
     #[test]
@@ -1124,6 +1216,7 @@ mod tests {
             track2_volume: 0.5,
             track2_muted: false,
             audio_track_count: 2,
+            max_size_mb: 20,
         })
         .expect("both active tracks should produce a filter");
         assert!(both_on.contains("[0:a:0]volume=1.0"));
@@ -1138,6 +1231,7 @@ mod tests {
             track2_volume: 0.75,
             track2_muted: false,
             audio_track_count: 2,
+            max_size_mb: 20,
         })
         .expect("track2 active should produce a filter");
         assert!(!track1_muted.contains("0:a:0"));
@@ -1152,6 +1246,7 @@ mod tests {
             track2_volume: 1.0,
             track2_muted: true,
             audio_track_count: 2,
+            max_size_mb: 20,
         })
         .expect("track1 active should produce a filter");
         assert!(track2_muted.contains("[0:a:0]volume=0.9"));
@@ -1166,6 +1261,7 @@ mod tests {
             track2_volume: 1.0,
             track2_muted: true,
             audio_track_count: 2,
+            max_size_mb: 20,
         });
         assert_eq!(both_muted, None);
 
@@ -1177,6 +1273,7 @@ mod tests {
             track2_volume: 1.0,
             track2_muted: false,
             audio_track_count: 1,
+            max_size_mb: 20,
         })
         .expect("single active track should produce a filter");
         assert!(single_track.contains("[0:a:0]volume=1.25"));

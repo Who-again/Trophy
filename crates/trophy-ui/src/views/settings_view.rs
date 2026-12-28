@@ -7,7 +7,9 @@ use gpui::{
 use trophy_core::encoder_probe::{self, EncoderAvailability};
 use trophy_core::hyprland::parse_keybind;
 use trophy_core::ipc::DaemonRequest;
-use trophy_core::models::{CompressionPreset, Encoder, Resolution};
+use trophy_core::models::{
+    CompressionPreset, Encoder, Resolution, MAX_DISCORD_LIMIT_MB, MIN_DISCORD_LIMIT_MB,
+};
 use trophy_core::paths::expand_tilde;
 use trophy_core::pipewire::{self, AudioDevice};
 
@@ -38,6 +40,13 @@ const PRESET_OPTIONS: [(CompressionPreset, &str); 3] = [
     (CompressionPreset::Compact, "Compact"),
 ];
 
+const DISCORD_LIMIT_OPTIONS: [(u32, &str); 4] = [
+    (10, "10 MB"),
+    (20, "20 MB"),
+    (50, "50 MB"),
+    (500, "500 MB"),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsDropdown {
     Resolution,
@@ -58,6 +67,7 @@ pub enum SettingsInputField {
     ClipsDir,
     MaxStorageGb,
     MaxAgeDays,
+    DiscordLimitMb,
 }
 
 #[derive(Default)]
@@ -77,6 +87,7 @@ pub struct SettingsViewState {
     pub clips_dir_dirty: bool,
     pub max_gb_draft: String,
     pub max_days_draft: String,
+    pub discord_mb_draft: String,
     pub browse_busy: bool,
     pub save_error: Option<String>,
 }
@@ -92,6 +103,9 @@ impl SettingsViewState {
         if self.focused_input != Some(SettingsInputField::MaxAgeDays) {
             self.max_days_draft = settings.max_unsaved_days.to_string();
         }
+        if self.focused_input != Some(SettingsInputField::DiscordLimitMb) {
+            self.discord_mb_draft = settings.discord_limit_mb.to_string();
+        }
     }
 
     pub fn encoder_availability(&self, encoder: Encoder) -> Option<&EncoderAvailability> {
@@ -103,6 +117,7 @@ impl SettingsViewState {
             SettingsInputField::ClipsDir => &mut self.clips_dir_draft,
             SettingsInputField::MaxStorageGb => &mut self.max_gb_draft,
             SettingsInputField::MaxAgeDays => &mut self.max_days_draft,
+            SettingsInputField::DiscordLimitMb => &mut self.discord_mb_draft,
         }
     }
 }
@@ -238,6 +253,12 @@ pub fn commit_drafts_on_close(app: &mut TrophyApp) {
     if let Ok(days) = app.settings_state.max_days_draft.trim().parse::<u32>() {
         if days != app.settings.max_unsaved_days {
             app.settings.max_unsaved_days = days;
+            changed = true;
+        }
+    }
+    if let Some(mb) = parse_discord_limit(&app.settings_state.discord_mb_draft) {
+        if mb != app.settings.discord_limit_mb {
+            app.settings.discord_limit_mb = mb;
             changed = true;
         }
     }
@@ -382,6 +403,36 @@ fn commit_input_field(
                 }
             }
         }
+        SettingsInputField::DiscordLimitMb => {
+            match parse_discord_limit(&app.settings_state.discord_mb_draft) {
+                Some(mb) => set_discord_limit(app, mb, cx),
+                None => {
+                    app.settings_state.discord_mb_draft =
+                        app.settings.discord_limit_mb.to_string();
+                    cx.notify();
+                }
+            }
+        }
+    }
+}
+
+/// Parses a typed size limit, clamping it to the supported range.
+/// Empty or non-numeric input returns `None` so the previous value is kept.
+fn parse_discord_limit(raw: &str) -> Option<u32> {
+    raw.trim()
+        .parse::<u32>()
+        .ok()
+        .map(|mb| mb.clamp(MIN_DISCORD_LIMIT_MB, MAX_DISCORD_LIMIT_MB))
+}
+
+fn set_discord_limit(app: &mut TrophyApp, mb: u32, cx: &mut Context<TrophyApp>) {
+    let mb = mb.clamp(MIN_DISCORD_LIMIT_MB, MAX_DISCORD_LIMIT_MB);
+    app.settings_state.discord_mb_draft = mb.to_string();
+    if mb != app.settings.discord_limit_mb {
+        app.settings.discord_limit_mb = mb;
+        persist_settings(app, cx);
+    } else {
+        cx.notify();
     }
 }
 
@@ -413,6 +464,15 @@ fn commit_all_drafts(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
         }
     } else {
         app.settings_state.max_days_draft = app.settings.max_unsaved_days.to_string();
+    }
+    if let Some(mb) = parse_discord_limit(&app.settings_state.discord_mb_draft) {
+        if mb != app.settings.discord_limit_mb {
+            app.settings.discord_limit_mb = mb;
+            changed = true;
+        }
+        app.settings_state.discord_mb_draft = mb.to_string();
+    } else {
+        app.settings_state.discord_mb_draft = app.settings.discord_limit_mb.to_string();
     }
     if changed {
         persist_settings(app, cx);
@@ -582,6 +642,9 @@ pub fn handle_key_down(
                 }
                 SettingsInputField::MaxAgeDays => {
                     app.settings_state.max_days_draft = app.settings.max_unsaved_days.to_string();
+                }
+                SettingsInputField::DiscordLimitMb => {
+                    app.settings_state.discord_mb_draft = app.settings.discord_limit_mb.to_string();
                 }
             }
             cx.notify();
@@ -1586,6 +1649,9 @@ fn render_compression_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyE
     let max_gb_focused = app.settings_state.focused_input == Some(SettingsInputField::MaxStorageGb);
     let max_days_focused = app.settings_state.focused_input == Some(SettingsInputField::MaxAgeDays);
     let input_selected_all = app.settings_state.input_selected_all;
+    let discord_limit = app.settings.discord_limit_mb;
+    let discord_focused =
+        app.settings_state.focused_input == Some(SettingsInputField::DiscordLimitMb);
 
     settings_card(
         "Compression & Auto-Pruning",
@@ -1624,6 +1690,64 @@ fn render_compression_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyE
                     )
                 })),
         ),
+    )
+    // Discord export size: presets plus a custom value
+    .child(
+        field_group("Discord Copy Size Limit")
+            .child(div().flex().items_center().gap_2().children(
+                DISCORD_LIMIT_OPTIONS.into_iter().map(|(mb, label)| {
+                    segmented_button(
+                        format!("discord-limit-{mb}"),
+                        label.to_string(),
+                        mb == discord_limit,
+                        cx.listener(move |this, _, _, cx| {
+                            // Drop any half-typed custom value; the preset wins.
+                            if this.settings_state.focused_input
+                                == Some(SettingsInputField::DiscordLimitMb)
+                            {
+                                this.settings_state.focused_input = None;
+                                this.settings_state.input_selected_all = false;
+                            }
+                            commit_pending_if_focused(this, cx);
+                            this.settings_state.open_dropdown = None;
+                            set_discord_limit(this, mb, cx);
+                        }),
+                    )
+                }),
+            ))
+            .child(div().flex().child(numeric_input_group(
+                "discord-limit-mb",
+                "Custom (MB)",
+                &app.settings_state.discord_mb_draft,
+                discord_focused,
+                discord_focused && input_selected_all,
+                "1 to 1000. Free Discord accounts allow 20 MB.",
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.settings_state.open_dropdown = None;
+                    this.settings_state.capturing_keybind = None;
+                    if this.settings_state.focused_input
+                        != Some(SettingsInputField::DiscordLimitMb)
+                    {
+                        commit_pending_if_focused(this, cx);
+                        this.settings_state.focused_input =
+                            Some(SettingsInputField::DiscordLimitMb);
+                    }
+                    this.settings_state.input_selected_all = false;
+                    this.search_focus.focus(window, cx);
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    commit_pending_if_focused(this, cx);
+                    let mb = this.settings.discord_limit_mb.saturating_sub(1);
+                    set_discord_limit(this, mb, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    commit_pending_if_focused(this, cx);
+                    let mb = this.settings.discord_limit_mb.saturating_add(1);
+                    set_discord_limit(this, mb, cx);
+                }),
+            ))),
     )
     // Clips Directory + Browse
     .child(

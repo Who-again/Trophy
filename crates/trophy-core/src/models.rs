@@ -127,6 +127,11 @@ impl Resolution {
     }
 }
 
+/// Default size cap for Discord exports, matching the free-tier upload limit.
+pub const DEFAULT_DISCORD_LIMIT_MB: u32 = 20;
+pub const MIN_DISCORD_LIMIT_MB: u32 = 1;
+pub const MAX_DISCORD_LIMIT_MB: u32 = 1000;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -149,6 +154,7 @@ pub struct AppSettings {
     pub auto_prune_enabled: bool,
     pub max_unsaved_gb: u64,
     pub max_unsaved_days: u32,
+    pub discord_limit_mb: u32,
 }
 
 impl Default for AppSettings {
@@ -173,6 +179,7 @@ impl Default for AppSettings {
             auto_prune_enabled: true,
             max_unsaved_gb: 10,
             max_unsaved_days: 14,
+            discord_limit_mb: DEFAULT_DISCORD_LIMIT_MB,
         }
     }
 }
