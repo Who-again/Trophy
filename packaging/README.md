@@ -1,9 +1,10 @@
 # Packaging Trophy
 
-Trophy ships two packaging targets under `packaging/`:
+Trophy ships three packaging targets under `packaging/`:
 
-1. **Arch Linux / CachyOS (`PKGBUILD`)** — recommended native package.
-2. **AppImage (`packaging/appimage/`)** — experimental portable bundle.
+1. **Arch Linux / CachyOS local build (`packaging/arch/`)** — build straight from your checkout.
+2. **AUR release package (`packaging/aur/`)** — tracks GitHub release tags (`v<version>`) for `paru -Syu` / `yay -Syu`.
+3. **AppImage (`packaging/appimage/`)** — experimental portable bundle.
 
 ---
 
@@ -37,7 +38,57 @@ sudo pacman -R trophy-clipper
 
 ---
 
-## 2. AppImage (Experimental)
+## 2. AUR (`packaging/aur/`)
+
+The AUR `PKGBUILD` tracks tagged GitHub releases (`https://github.com/Who-again/Trophy/archive/refs/tags/v<version>.tar.gz`) so users can install and update Trophy with `paru -Syu` or `yay -Syu`.
+
+### First-Time AUR Setup
+1. Push your commit and release tag to GitHub first so the tarball URL exists:
+   ```bash
+   git push origin main v0.1.1
+   ```
+2. Register on https://aur.archlinux.org and add your SSH public key in your AUR account settings.
+3. Clone the empty AUR repository and copy the `PKGBUILD` in:
+   ```bash
+   git clone ssh://aur@aur.archlinux.org/trophy-clipper.git
+   cd trophy-clipper
+   cp /path/to/Trophy/packaging/aur/PKGBUILD .
+   ```
+4. Replace the `# Maintainer:` line with your AUR email, generate the real SHA-256 checksum, generate `.SRCINFO`, and test the build:
+   ```bash
+   updpkgsums
+   makepkg --printsrcinfo > .SRCINFO
+   makepkg -si
+   ```
+5. Commit and push to the AUR:
+   ```bash
+   git add PKGBUILD .SRCINFO
+   git commit -m "Initial import: trophy-clipper 0.1.1-1"
+   git push
+   ```
+
+### Updating for Future Releases
+1. Bump version in the repo, commit, tag (e.g. `v0.1.2`), and push to GitHub:
+   ```bash
+   git push origin main v0.1.2
+   ```
+2. In your `trophy-clipper` AUR clone, update `pkgver=0.1.2` (reset `pkgrel=1`), then:
+   ```bash
+   updpkgsums
+   makepkg --printsrcinfo > .SRCINFO
+   makepkg -si
+   git add PKGBUILD .SRCINFO
+   git commit -m "Update to 0.1.2"
+   git push
+   ```
+3. Everyone (including you) updates via:
+   ```bash
+   paru -Syu
+   ```
+
+---
+
+## 3. AppImage (Experimental)
 
 > **Warning:** AppImage packaging is currently **untested**. Use with caution.
 > Because Trophy relies on system GPU, video encoding, and audio stacks, the

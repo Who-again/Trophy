@@ -1,0 +1,61 @@
+# Maintainer: Who-again <https://github.com/Who-again>
+# Replace the address above with your AUR account email before pushing to AUR.
+pkgname=trophy-clipper
+pkgver=0.1.1
+pkgrel=1
+pkgdesc="Lightweight Linux-first game clip recorder and library manager"
+arch=('x86_64')
+url="https://github.com/Who-again/Trophy"
+license=('GPL-3.0-only')
+depends=(
+  'glibc'
+  'gcc-libs'
+  'glib2'
+  'gpu-screen-recorder'
+  'ffmpeg'
+  'gstreamer'
+  'gst-plugins-base'
+  'gst-plugins-base-libs'
+  'gst-plugins-good'
+  'gst-libav'
+  'pipewire'
+  'pipewire-pulse'
+  'wl-clipboard'
+  'libnotify'
+  'vulkan-icd-loader'
+  'wayland'
+  'libxkbcommon'
+  'fontconfig'
+  'freetype2'
+)
+optdepends=(
+  'hyprland: global keybind registration and active game detection'
+)
+makedepends=('cargo' 'pkgconf')
+options=('!lto')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/Who-again/Trophy/archive/refs/tags/v${pkgver}.tar.gz")
+# Run 'updpkgsums' after pushing tag v${pkgver} to GitHub before pushing to AUR.
+sha256sums=('SKIP')
+
+prepare() {
+  cd "Trophy-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "Trophy-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --workspace
+}
+
+package() {
+  cd "Trophy-$pkgver"
+  install -Dm755 "target/release/trophy" "$pkgdir/usr/bin/trophy"
+  install -Dm755 "target/release/trophy-ui" "$pkgdir/usr/bin/trophy-ui"
+  install -Dm644 packaging/trophy.desktop "$pkgdir/usr/share/applications/trophy.desktop"
+  install -Dm644 packaging/trophy.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/trophy.svg"
+  install -Dm644 packaging/trophy.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/trophy.png"
+  install -Dm644 packaging/trophy-daemon.service "$pkgdir/usr/lib/systemd/user/trophy-daemon.service"
+}

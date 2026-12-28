@@ -4,6 +4,7 @@ pkgver=0.1.1
 pkgrel=1
 pkgdesc="Lightweight Linux-first game clip recorder and library manager"
 arch=('x86_64')
+url="https://github.com/Who-again/Trophy"
 license=('GPL-3.0-only')
 depends=(
   'gpu-screen-recorder'
@@ -23,7 +24,7 @@ depends=(
 optdepends=(
   'hyprland: global keybind registration and active game detection'
 )
-makedepends=('cargo' 'rust' 'pkgconf')
+makedepends=('cargo' 'pkgconf')
 options=('!lto')
 
 build() {
