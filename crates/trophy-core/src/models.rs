@@ -232,6 +232,55 @@ pub struct GameSummary {
     pub clip_count: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LibraryStats {
+    pub total_count: usize,
+    pub saved_count: usize,
+    pub compressing_count: usize,
+    pub unsaved_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClipSummary {
+    pub id: i64,
+    pub thumbnail_path: Option<String>,
+    pub title: String,
+    pub game_name: String,
+    pub created_at: i64,
+    pub duration_secs: f64,
+    pub audio_track_count: u32,
+    pub size_bytes: u64,
+    pub original_size_bytes: Option<u64>,
+    pub is_saved: bool,
+    pub compression_status: CompressionStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ClipNavFilter {
+    #[default]
+    All,
+    Saved,
+    Compressing,
+    Game(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClipSortOrder {
+    #[default]
+    Newest,
+    Oldest,
+    Largest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ClipQuery {
+    pub search: String,
+    pub nav: ClipNavFilter,
+    pub game_filter: Option<String>,
+    pub saved_only: bool,
+    pub sort: ClipSortOrder,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

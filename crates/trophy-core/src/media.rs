@@ -18,6 +18,8 @@ const DISCORD_MIN_VIDEO_BITRATE_KBPS: u32 = 250;
 const DISCORD_AUDIO_BITRATE_KBPS: u32 = 96;
 const VERIFY_DURATION_TOLERANCE_SECS: f64 = 1.0;
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
+pub const THUMBNAIL_WIDTH: u32 = 384;
+pub const THUMBNAIL_HEIGHT: u32 = 216;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClipProbe {
@@ -158,7 +160,7 @@ pub fn probe_clip(path: &Path) -> Result<ClipProbe> {
     })
 }
 
-/// Extracts a representative `640x360` JPEG thumbnail at ~10% into the clip.
+/// Extracts a representative `384x216` JPEG thumbnail at ~10% into the clip.
 pub fn generate_thumbnail(video_path: &Path, thumb_path: &Path, duration_secs: f64) -> Result<()> {
     let seek_secs = if duration_secs.is_finite() && duration_secs > 0.0 {
         (duration_secs * 0.1).clamp(0.0, (duration_secs - 0.1).max(0.0))
@@ -175,17 +177,13 @@ pub fn generate_thumbnail(video_path: &Path, thumb_path: &Path, duration_secs: f
     }
 
     let seek_arg = format!("{seek_secs:.3}");
+    let scale_filter = format!(
+        "scale={THUMBNAIL_WIDTH}:{THUMBNAIL_HEIGHT}:force_original_aspect_ratio=increase,crop={THUMBNAIL_WIDTH}:{THUMBNAIL_HEIGHT}"
+    );
     let output = Command::new("ffmpeg")
         .args(["-y", "-hide_banner", "-loglevel", "error", "-ss", &seek_arg, "-i"])
         .arg(video_path)
-        .args([
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale=640:360:force_original_aspect_ratio=increase,crop=640:360",
-            "-q:v",
-            "4",
-        ])
+        .args(["-frames:v", "1", "-vf", &scale_filter, "-q:v", "4"])
         .arg(thumb_path)
         .output()
         .context("failed to run ffmpeg for thumbnail generation")?;
@@ -1090,6 +1088,25 @@ mod tests {
         let bytes = std::fs::read(&thumb).unwrap();
         assert!(bytes.len() > 2, "expected non-empty JPEG");
         assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+
+        let dims_out = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=p=0:s=x",
+            ])
+            .arg(&thumb)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(dims_out.status.success());
+        let dims = String::from_utf8_lossy(&dims_out.stdout).trim().to_string();
+        assert_eq!(dims, format!("{THUMBNAIL_WIDTH}x{THUMBNAIL_HEIGHT}"));
     }
 
     #[test]

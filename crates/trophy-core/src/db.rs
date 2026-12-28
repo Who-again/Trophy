@@ -2,10 +2,13 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, Row};
 use thiserror::Error;
 
-use crate::models::{AppSettings, Clip, CompressionStatus, GameSummary, NewClip};
+use crate::models::{
+    AppSettings, Clip, ClipNavFilter, ClipQuery, ClipSortOrder, ClipSummary, CompressionStatus,
+    GameSummary, LibraryStats, NewClip,
+};
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS clips (
@@ -48,6 +51,12 @@ const CLIP_COLUMNS: &str = "id, file_path, thumbnail_path, title, game_name, win
     description, created_at, duration_secs, width, height, fps, codec, audio_track_count, \
     size_bytes, original_size_bytes, is_saved, compression_status, compression_error, \
     trim_start_secs, trim_end_secs";
+
+const CLIP_SUMMARY_COLUMNS: &str = "id, thumbnail_path, title, game_name, created_at, \
+    duration_secs, audio_track_count, size_bytes, original_size_bytes, is_saved, \
+    compression_status";
+
+const SQL_IN_CHUNK_SIZE: usize = 500;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -223,6 +232,138 @@ impl Database {
         Ok(clips)
     }
 
+    pub fn library_stats(&self) -> Result<LibraryStats> {
+        let conn = self.lock_conn();
+        let stats = conn.query_row(
+            "SELECT
+                COUNT(*),
+                COALESCE(SUM(CASE WHEN is_saved != 0 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN compression_status IN ('queued', 'compressing') THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN is_saved = 0 THEN size_bytes ELSE 0 END), 0)
+             FROM clips",
+            [],
+            |row| {
+                Ok(LibraryStats {
+                    total_count: to_usize("total_count", row.get(0)?)?,
+                    saved_count: to_usize("saved_count", row.get(1)?)?,
+                    compressing_count: to_usize("compressing_count", row.get(2)?)?,
+                    unsaved_bytes: to_u64("unsaved_bytes", row.get(3)?)?,
+                })
+            },
+        )?;
+        Ok(stats)
+    }
+
+    pub fn count_clips(&self, query: &ClipQuery) -> Result<usize> {
+        let (where_sql, params) = build_clip_where_clause(query);
+        let sql = format!("SELECT COUNT(*) FROM clips{where_sql}");
+        let conn = self.lock_conn();
+        let count: i64 = conn.query_row(&sql, params_from_iter(params.iter()), |row| row.get(0))?;
+        Ok(usize::try_from(count.max(0)).unwrap_or(usize::MAX))
+    }
+
+    pub fn list_clip_summaries_page(
+        &self,
+        query: &ClipQuery,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<ClipSummary>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let (where_sql, mut params) = build_clip_where_clause(query);
+        let order_sql = clip_order_by_clause(query.sort);
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let offset_i64 = i64::try_from(offset).unwrap_or(i64::MAX);
+        params.push(SqlValue::Integer(limit_i64));
+        params.push(SqlValue::Integer(offset_i64));
+
+        let sql = format!(
+            "SELECT {CLIP_SUMMARY_COLUMNS} FROM clips{where_sql} {order_sql} LIMIT ? OFFSET ?"
+        );
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(params.iter()), row_to_clip_summary)?;
+        let mut summaries = Vec::new();
+        for row in rows {
+            summaries.push(row?);
+        }
+        Ok(summaries)
+    }
+
+    pub fn list_clip_ids(&self, query: &ClipQuery) -> Result<Vec<i64>> {
+        let (where_sql, params) = build_clip_where_clause(query);
+        let order_sql = clip_order_by_clause(query.sort);
+        let sql = format!("SELECT id FROM clips{where_sql} {order_sql}");
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(params.iter()), |row| row.get(0))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row?);
+        }
+        Ok(ids)
+    }
+
+    pub fn get_adjacent_clip_ids(
+        &self,
+        query: &ClipQuery,
+        current_clip_id: i64,
+    ) -> Result<(Option<i64>, Option<i64>)> {
+        let filtered_ids = self.list_clip_ids(query)?;
+        let ordered = if filtered_ids.contains(&current_clip_id) {
+            filtered_ids
+        } else {
+            let fallback = ClipQuery {
+                sort: query.sort,
+                ..Default::default()
+            };
+            self.list_clip_ids(&fallback)?
+        };
+
+        let Some(idx) = ordered.iter().position(|&id| id == current_clip_id) else {
+            return Ok((None, None));
+        };
+        let left = idx.checked_sub(1).and_then(|i| ordered.get(i)).copied();
+        let right = ordered.get(idx + 1).copied();
+        Ok((left, right))
+    }
+
+    pub fn any_unsaved_in_ids(&self, ids: &[i64]) -> Result<bool> {
+        if ids.is_empty() {
+            return Ok(true);
+        }
+        let conn = self.lock_conn();
+        for chunk in ids.chunks(SQL_IN_CHUNK_SIZE) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT 1 FROM clips WHERE id IN ({placeholders}) AND is_saved = 0 LIMIT 1"
+            );
+            let exists = conn
+                .query_row(&sql, params_from_iter(chunk.iter().copied()), |_| Ok(()))
+                .optional()?;
+            if exists.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn list_compressing_clip_ids(&self) -> Result<Vec<i64>> {
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(
+            "SELECT id FROM clips WHERE compression_status IN ('queued', 'compressing') ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row?);
+        }
+        Ok(ids)
+    }
+
     pub fn list_games(&self) -> Result<Vec<GameSummary>> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
@@ -394,6 +535,115 @@ fn to_u32(column: &'static str, value: i64) -> rusqlite::Result<u32> {
             rusqlite::types::Type::Integer,
             Box::new(DbError::NegativeInteger(column, value)),
         )
+    })
+}
+
+fn escape_like_pattern(needle: &str) -> String {
+    let mut escaped = String::with_capacity(needle.len() + 4);
+    escaped.push('%');
+    for ch in needle.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            other => escaped.push(other),
+        }
+    }
+    escaped.push('%');
+    escaped
+}
+
+fn build_clip_where_clause(query: &ClipQuery) -> (String, Vec<SqlValue>) {
+    let mut clauses: Vec<&'static str> = Vec::new();
+    let mut params: Vec<SqlValue> = Vec::new();
+
+    let needle = query.search.trim().to_lowercase();
+    if !needle.is_empty() {
+        let pattern = escape_like_pattern(&needle);
+        clauses.push(
+            "(LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(game_name) LIKE ? ESCAPE '\\' OR LOWER(description) LIKE ? ESCAPE '\\')",
+        );
+        params.push(SqlValue::Text(pattern.clone()));
+        params.push(SqlValue::Text(pattern.clone()));
+        params.push(SqlValue::Text(pattern));
+    }
+
+    match &query.nav {
+        ClipNavFilter::All => {}
+        ClipNavFilter::Saved => {
+            clauses.push("is_saved != 0");
+        }
+        ClipNavFilter::Compressing => {
+            clauses.push("compression_status IN ('queued', 'compressing')");
+        }
+        ClipNavFilter::Game(game) => {
+            clauses.push("LOWER(game_name) = LOWER(?)");
+            params.push(SqlValue::Text(game.clone()));
+        }
+    }
+
+    if let Some(game) = &query.game_filter {
+        clauses.push("LOWER(game_name) = LOWER(?)");
+        params.push(SqlValue::Text(game.clone()));
+    }
+
+    if query.saved_only {
+        clauses.push("is_saved != 0");
+    }
+
+    if clauses.is_empty() {
+        (String::new(), params)
+    } else {
+        (format!(" WHERE {}", clauses.join(" AND ")), params)
+    }
+}
+
+fn clip_order_by_clause(sort: ClipSortOrder) -> &'static str {
+    match sort {
+        ClipSortOrder::Newest => "ORDER BY created_at DESC, id DESC",
+        ClipSortOrder::Oldest => "ORDER BY created_at ASC, id ASC",
+        ClipSortOrder::Largest => "ORDER BY size_bytes DESC, created_at DESC, id DESC",
+    }
+}
+
+fn to_usize(column: &'static str, value: i64) -> rusqlite::Result<usize> {
+    usize::try_from(value).map_err(|_| {
+        rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Integer,
+            Box::new(DbError::NegativeInteger(column, value)),
+        )
+    })
+}
+
+fn row_to_clip_summary(row: &Row<'_>) -> rusqlite::Result<ClipSummary> {
+    let status_str: String = row.get(10)?;
+    let compression_status = CompressionStatus::from_str_name(&status_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            10,
+            rusqlite::types::Type::Text,
+            Box::new(DbError::InvalidCompressionStatus(status_str)),
+        )
+    })?;
+
+    let original_size_raw: Option<i64> = row.get(8)?;
+    let original_size_bytes = original_size_raw
+        .map(|val| to_u64("original_size_bytes", val))
+        .transpose()?;
+
+    Ok(ClipSummary {
+        id: row.get(0)?,
+        thumbnail_path: row.get(1)?,
+        title: row.get(2)?,
+        game_name: row.get(3)?,
+        created_at: row.get(4)?,
+        duration_secs: row.get(5)?,
+        audio_track_count: to_u32("audio_track_count", row.get(6)?)?,
+        size_bytes: to_u64("size_bytes", row.get(7)?)?,
+        original_size_bytes,
+        is_saved: row.get::<_, i64>(9)? != 0,
+        compression_status,
     })
 }
 
@@ -672,5 +922,139 @@ mod tests {
         assert_eq!(updated.original_size_bytes, Some(25_000_000));
         assert_eq!(updated.trim_start_secs, Some(5.0));
         assert_eq!(updated.trim_end_secs, Some(17.5));
+    }
+
+    #[test]
+    fn library_stats_and_paged_queries_and_like_escaping() {
+        let db = Database::open_in_memory().unwrap();
+
+        let mut c1 = sample_clip("/clips/1.mkv", "CS2", 100);
+        c1.title = "100% clutch_win\\ace".to_string();
+        c1.size_bytes = 50_000_000;
+        c1.is_saved = true;
+        c1.compression_status = CompressionStatus::Done;
+        let id1 = db.insert_clip(&c1).unwrap();
+
+        let mut c2 = sample_clip("/clips/2.mkv", "Elden Ring", 300);
+        c2.title = "Malenia phase two".to_string();
+        c2.description = "no hit kill".to_string();
+        c2.size_bytes = 20_000_000;
+        c2.compression_status = CompressionStatus::Compressing;
+        let id2 = db.insert_clip(&c2).unwrap();
+
+        let mut c3 = sample_clip("/clips/3.mkv", "cs2", 200);
+        c3.title = "Eco round deagle".to_string();
+        c3.size_bytes = 90_000_000;
+        c3.compression_status = CompressionStatus::Queued;
+        let id3 = db.insert_clip(&c3).unwrap();
+
+        let mut c4 = sample_clip("/clips/4.mkv", "Valorant", 400);
+        c4.title = "Overtime flick".to_string();
+        c4.size_bytes = 40_000_000;
+        c4.is_saved = true;
+        let id4 = db.insert_clip(&c4).unwrap();
+
+        let stats = db.library_stats().unwrap();
+        assert_eq!(stats.total_count, 4);
+        assert_eq!(stats.saved_count, 2);
+        assert_eq!(stats.compressing_count, 2);
+        assert_eq!(stats.unsaved_bytes, 110_000_000);
+
+        let all_newest = ClipQuery::default();
+        assert_eq!(db.count_clips(&all_newest).unwrap(), 4);
+        let page0: Vec<i64> = db
+            .list_clip_summaries_page(&all_newest, 0, 2)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        let page1: Vec<i64> = db
+            .list_clip_summaries_page(&all_newest, 2, 2)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(page0, vec![id4, id2]);
+        assert_eq!(page1, vec![id3, id1]);
+        assert!(db.list_clip_summaries_page(&all_newest, 0, 0).unwrap().is_empty());
+
+        // Oldest & Largest sorts
+        let oldest_ids = db
+            .list_clip_ids(&ClipQuery {
+                sort: ClipSortOrder::Oldest,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(oldest_ids, vec![id1, id3, id2, id4]);
+
+        let largest_ids = db
+            .list_clip_ids(&ClipQuery {
+                sort: ClipSortOrder::Largest,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(largest_ids, vec![id3, id1, id4, id2]);
+
+        // Special LIKE characters match literally, not as wildcards
+        let pct_query = ClipQuery {
+            search: "100%_win\\a".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(db.count_clips(&pct_query).unwrap(), 0);
+        let exact_literal = ClipQuery {
+            search: "100% clutch_win\\a".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(db.list_clip_ids(&exact_literal).unwrap(), vec![id1]);
+
+        // Description search
+        let desc_query = ClipQuery {
+            search: "NO HIT".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(db.list_clip_ids(&desc_query).unwrap(), vec![id2]);
+
+        // Case-insensitive game filter + saved_only
+        let cs2_saved = ClipQuery {
+            nav: ClipNavFilter::Game("CS2".to_string()),
+            saved_only: true,
+            ..Default::default()
+        };
+        assert_eq!(db.list_clip_ids(&cs2_saved).unwrap(), vec![id1]);
+
+        // Compressing nav includes queued + compressing
+        let comp_ids = db
+            .list_clip_ids(&ClipQuery {
+                nav: ClipNavFilter::Compressing,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(comp_ids, vec![id2, id3]);
+        assert_eq!(db.list_compressing_clip_ids().unwrap(), vec![id2, id3]);
+
+        // Adjacent clip IDs: filtered and fallback
+        let cs2_query = ClipQuery {
+            game_filter: Some("cs2".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            db.get_adjacent_clip_ids(&cs2_query, id3).unwrap(),
+            (None, Some(id1))
+        );
+        // id2 is outside CS2 filter -> falls back to all clips sorted by query.sort (Newest: 4, 2, 3, 1)
+        assert_eq!(
+            db.get_adjacent_clip_ids(&cs2_query, id2).unwrap(),
+            (Some(id4), Some(id3))
+        );
+        assert_eq!(
+            db.get_adjacent_clip_ids(&cs2_query, 999_999).unwrap(),
+            (None, None)
+        );
+
+        // any_unsaved_in_ids
+        assert!(db.any_unsaved_in_ids(&[]).unwrap());
+        assert!(!db.any_unsaved_in_ids(&[id1, id4]).unwrap());
+        assert!(db.any_unsaved_in_ids(&[id1, id2]).unwrap());
+        assert!(db.any_unsaved_in_ids(&[id3]).unwrap());
     }
 }
