@@ -538,7 +538,7 @@ impl DaemonState {
                 })
             }
             DaemonRequest::RecompressClip { clip_id } => {
-                match queue_compression(&self.db, &self.job_handle, &self.event_tx, clip_id) {
+                match queue_compression(&self.db, &self.job_handle, &self.event_tx, clip_id, None) {
                     Ok(()) => {
                         self.publish_status();
                         DaemonResponse::Ok
@@ -687,6 +687,11 @@ impl DaemonState {
         self.runtime_error = None;
         self.publish_status();
 
+        let notify_game_name = game_name.clone();
+        let notify_duration_secs = f64::from(settings.replay_length_secs);
+        let notify_on_save = settings.notify_on_save;
+        let chime_on_save = settings.chime_on_save;
+
         let Some(ingest_tx) = self.ingest_tx.as_ref() else {
             return Err("clip ingest worker is not running".to_string());
         };
@@ -698,7 +703,16 @@ impl DaemonState {
                 window_title,
                 settings,
             })
-            .map_err(|_| "clip ingest worker is not running".to_string())
+            .map_err(|_| "clip ingest worker is not running".to_string())?;
+
+        // Fire confirmation immediately after GSR accepts SIGUSR1 rather than waiting for flush/probe/thumbnail.
+        ingest::notify_clip_saved(
+            &notify_game_name,
+            notify_duration_secs,
+            notify_on_save,
+            chime_on_save,
+        );
+        Ok(())
     }
 
     async fn reload_settings(&mut self) -> std::result::Result<(), String> {
@@ -952,6 +966,7 @@ fn queue_compression(
     job_handle: &JobHandle,
     event_tx: &broadcast::Sender<DaemonEvent>,
     clip_id: i64,
+    trim_to_tail_secs: Option<f64>,
 ) -> std::result::Result<(), String> {
     let transitioned = {
         let db_guard = db.lock().expect("database mutex poisoned");
@@ -969,7 +984,10 @@ fn queue_compression(
         }
     };
 
-    if let Err(err) = job_handle.send(JobCommand::Compress { clip_id }) {
+    if let Err(err) = job_handle.send(JobCommand::Compress {
+        clip_id,
+        trim_to_tail_secs,
+    }) {
         if transitioned {
             let _ = db
                 .lock()
@@ -1003,7 +1021,7 @@ fn finalize_recovered_incoming_clips(
     for &clip_id in &report.recovered_clip_ids {
         let _ = event_tx.send(DaemonEvent::ClipCreated { clip_id });
         if settings.auto_compress {
-            if let Err(err) = queue_compression(db, job_handle, event_tx, clip_id) {
+            if let Err(err) = queue_compression(db, job_handle, event_tx, clip_id, None) {
                 eprintln!(
                     "trophy-daemon: failed to queue auto-compression for recovered clip {clip_id}: {err}"
                 );
@@ -1076,12 +1094,14 @@ fn spawn_ingest_worker(
                     Ok(path) => path,
                     Err(_) if cancel.load(Ordering::Relaxed) => break,
                     Err(err) => {
-                        let _ = msg_tx.send(DaemonMsg::SaveFailed(err.to_string()));
+                        let msg = err.to_string();
+                        ingest::notify_clip_save_failed(&msg, save.settings.notify_on_save);
+                        let _ = msg_tx.send(DaemonMsg::SaveFailed(msg));
                         continue;
                     }
                 };
 
-                let ingest_res = ingest::ingest_clip_file_shared(
+                let ingest_res = ingest::ingest_clip_without_thumbnail_shared(
                     &db,
                     &save.settings,
                     &source_mkv,
@@ -1090,17 +1110,16 @@ fn spawn_ingest_worker(
                 );
 
                 match ingest_res {
-                    Ok((clip_id, duration_secs)) => {
+                    Ok(ingested) => {
+                        let clip_id = ingested.clip_id;
                         let _ = event_tx.send(DaemonEvent::ClipCreated { clip_id });
-                        ingest::notify_clip_saved(
-                            &save.game_name,
-                            duration_secs,
-                            save.settings.notify_on_save,
-                            save.settings.chime_on_save,
-                        );
+                        if let Ok(true) = ingest::populate_clip_thumbnail_shared(&db, &ingested) {
+                            let _ = event_tx.send(DaemonEvent::ClipUpdated { clip_id });
+                        }
                         if save.settings.auto_compress {
+                            let target_len = Some(f64::from(save.settings.replay_length_secs));
                             if let Err(err) =
-                                queue_compression(&db, &job_handle, &event_tx, clip_id)
+                                queue_compression(&db, &job_handle, &event_tx, clip_id, target_len)
                             {
                                 eprintln!(
                                     "trophy-daemon: failed to queue auto-compression for clip {clip_id}: {err}"
@@ -1113,7 +1132,9 @@ fn spawn_ingest_worker(
                         let _ = msg_tx.send(DaemonMsg::RefreshStatus);
                     }
                     Err(err) => {
-                        let _ = msg_tx.send(DaemonMsg::SaveFailed(err.to_string()));
+                        let msg = err.to_string();
+                        ingest::notify_clip_save_failed(&msg, save.settings.notify_on_save);
+                        let _ = msg_tx.send(DaemonMsg::SaveFailed(msg));
                     }
                 }
             }
@@ -1580,7 +1601,7 @@ mod tests {
         let closed_handle = jobs::spawn_job_worker(Arc::clone(&db), event_tx.clone());
         closed_handle.join();
 
-        let err = queue_compression(&db, &closed_handle, &event_tx, clip_none)
+        let err = queue_compression(&db, &closed_handle, &event_tx, clip_none, None)
             .expect_err("closed job handle must fail");
         assert!(err.contains("closed"), "unexpected error: {err}");
         assert_eq!(
@@ -1588,7 +1609,7 @@ mod tests {
             CompressionStatus::None
         );
 
-        let err_active = queue_compression(&db, &closed_handle, &event_tx, clip_active)
+        let err_active = queue_compression(&db, &closed_handle, &event_tx, clip_active, None)
             .expect_err("closed job handle must fail");
         assert!(err_active.contains("closed"), "unexpected error: {err_active}");
         assert_eq!(
@@ -1598,7 +1619,7 @@ mod tests {
 
         let mut rx = event_tx.subscribe();
         let live_handle = jobs::spawn_job_worker(Arc::clone(&db), event_tx.clone());
-        queue_compression(&db, &live_handle, &event_tx, clip_none)
+        queue_compression(&db, &live_handle, &event_tx, clip_none, None)
             .expect("live queue should succeed");
         let first_event = rx.try_recv().expect("should emit ClipUpdated synchronously");
         assert_eq!(first_event, DaemonEvent::ClipUpdated { clip_id: clip_none });

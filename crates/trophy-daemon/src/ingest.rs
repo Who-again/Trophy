@@ -351,6 +351,67 @@ pub fn ingest_clip_file(
     Ok(clip_id)
 }
 
+/// Metadata for a clip already moved out of `.incoming` and inserted into SQLite.
+#[derive(Debug, Clone)]
+pub struct IngestedClip {
+    pub clip_id: i64,
+    pub file_path: PathBuf,
+    pub clips_dir: PathBuf,
+    pub duration_secs: f64,
+}
+
+/// Moves, probes, and inserts a clip into SQLite without generating its thumbnail yet.
+pub fn ingest_clip_without_thumbnail_shared(
+    db: &Mutex<Database>,
+    settings: &AppSettings,
+    source_mkv: &Path,
+    game_name: &str,
+    window_title: Option<&str>,
+) -> Result<IngestedClip> {
+    let prepared = prepare_clip_file(settings, source_mkv, game_name, window_title)?;
+    let clip_id = {
+        let guard = db.lock().expect("database mutex poisoned");
+        guard.insert_clip(&prepared.new_clip)?
+    };
+    Ok(IngestedClip {
+        clip_id,
+        file_path: PathBuf::from(prepared.new_clip.file_path),
+        clips_dir: prepared.clips_dir,
+        duration_secs: prepared.duration_secs,
+    })
+}
+
+/// Generates a clip thumbnail and updates `thumbnail_path` in SQLite.
+/// Returns `Ok(true)` when the thumbnail was created and persisted, or `Ok(false)` on non-fatal failure.
+pub fn populate_clip_thumbnail_shared(
+    db: &Mutex<Database>,
+    ingested: &IngestedClip,
+) -> Result<bool> {
+    let thumb_path = ingested
+        .clips_dir
+        .join(".thumbnails")
+        .join(format!("{}.jpg", ingested.clip_id));
+    let thumb_str = match media::generate_thumbnail(
+        &ingested.file_path,
+        &thumb_path,
+        ingested.duration_secs,
+    ) {
+        Ok(()) => thumb_path.to_string_lossy().into_owned(),
+        Err(err) => {
+            // Keep the ingested clip even if thumbnail extraction fails so recordings are never orphaned.
+            eprintln!(
+                "trophy-daemon: failed to generate thumbnail for clip {}: {err}",
+                ingested.clip_id
+            );
+            return Ok(false);
+        }
+    };
+
+    let guard = db.lock().expect("database mutex poisoned");
+    guard.set_thumbnail_path(ingested.clip_id, Some(&thumb_str))?;
+    Ok(true)
+}
+
 /// Moves, probes, inserts, and thumbnails a clip without holding `db` locked across disk or subprocess I/O.
 pub fn ingest_clip_file_shared(
     db: &Mutex<Database>,
@@ -359,16 +420,25 @@ pub fn ingest_clip_file_shared(
     game_name: &str,
     window_title: Option<&str>,
 ) -> Result<(i64, f64)> {
-    let prepared = prepare_clip_file(settings, source_mkv, game_name, window_title)?;
-    let clip_id = {
-        let guard = db.lock().expect("database mutex poisoned");
-        guard.insert_clip(&prepared.new_clip)?
+    let ingested =
+        ingest_clip_without_thumbnail_shared(db, settings, source_mkv, game_name, window_title)?;
+    let _ = populate_clip_thumbnail_shared(db, &ingested)?;
+    Ok((ingested.clip_id, ingested.duration_secs))
+}
+
+/// Formats clip duration for notifications (`30.0` -> `"30s"`, `30.5` -> `"30.5s"`).
+pub fn format_notify_duration(duration_secs: f64) -> String {
+    let duration = if duration_secs.is_finite() && duration_secs >= 0.0 {
+        duration_secs
+    } else {
+        0.0
     };
-    if let Some(thumb_str) = generate_thumbnail_for_clip(&prepared, clip_id) {
-        let guard = db.lock().expect("database mutex poisoned");
-        guard.set_thumbnail_path(clip_id, Some(&thumb_str))?;
+    let rounded_tenths = (duration * 10.0).round();
+    if (rounded_tenths % 10.0).abs() < f64::EPSILON {
+        format!("{}s", (rounded_tenths / 10.0) as u64)
+    } else {
+        format!("{:.1}s", rounded_tenths / 10.0)
     }
-    Ok((clip_id, prepared.duration_secs))
 }
 
 /// Sends a desktop notification and/or plays a save chime without failing if desktop tools are absent.
@@ -378,12 +448,8 @@ pub fn notify_clip_saved(game_name: &str, duration_secs: f64, notify: bool, chim
             "" => "Desktop".to_string(),
             trimmed => trimmed.to_string(),
         };
-        let duration = if duration_secs.is_finite() && duration_secs >= 0.0 {
-            duration_secs
-        } else {
-            0.0
-        };
-        let body = format!("{clean_game} ({duration:.1}s)");
+        let duration_label = format_notify_duration(duration_secs);
+        let body = format!("{clean_game} ({duration_label})");
         // Wait inside a short thread so we neither block the caller nor leave zombie processes.
         thread::spawn(move || {
             let _ = Command::new("notify-send")
@@ -408,6 +474,31 @@ pub fn notify_clip_saved(game_name: &str, duration_secs: f64, notify: bool, chim
             });
         }
     }
+}
+
+/// Sends a critical desktop notification when a background clip ingest fails.
+pub fn notify_clip_save_failed(reason: &str, notify: bool) {
+    if !notify {
+        return;
+    }
+    let body = match reason.trim() {
+        "" => "Unknown error".to_string(),
+        trimmed => trimmed.to_string(),
+    };
+    thread::spawn(move || {
+        let _ = Command::new("notify-send")
+            .args([
+                "--app-name=Trophy",
+                "--urgency=critical",
+                "--",
+                "Clip save failed",
+                &body,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
 }
 
 fn is_mkv_file(path: &Path) -> bool {
@@ -663,7 +754,56 @@ mod tests {
         assert_eq!(slugify(&"a".repeat(80)).len(), MAX_SLUG_LEN);
         assert_eq!(format_utc_timestamp(0), "19700101-000000");
         assert_eq!(format_utc_timestamp(1_700_000_000), "20231114-221320");
+        assert_eq!(format_notify_duration(30.0), "30s");
+        assert_eq!(format_notify_duration(30.5), "30.5s");
+        assert_eq!(format_notify_duration(29.96), "30s");
+        assert_eq!(format_notify_duration(-2.0), "0s");
+        assert_eq!(format_notify_duration(f64::NAN), "0s");
         notify_clip_saved("CS2", 30.0, false, false);
+        notify_clip_save_failed("disk full", false);
+    }
+
+    #[test]
+    fn ingest_without_thumbnail_then_populate_thumbnail() {
+        let dir = TempDir::new().expect("tempdir");
+        let clips_dir = dir.path().join("clips");
+        let incoming_dir = clips_dir.join(".incoming");
+        std::fs::create_dir_all(&incoming_dir).expect("create incoming dir");
+
+        let source_mkv = incoming_dir.join("split_ingest.mkv");
+        generate_two_track_opus_mkv(&source_mkv, "1.0");
+        let settings = AppSettings {
+            clips_dir: clips_dir.to_string_lossy().into_owned(),
+            ..AppSettings::default()
+        };
+        let db = Mutex::new(Database::open_in_memory().expect("open db"));
+
+        let ingested =
+            ingest_clip_without_thumbnail_shared(&db, &settings, &source_mkv, "CS2", Some("CS2"))
+                .expect("ingest without thumbnail should succeed");
+        assert!(!source_mkv.exists(), "source mkv must be moved out of .incoming");
+        assert!(ingested.file_path.is_file());
+        {
+            let clip = db
+                .lock()
+                .expect("lock db")
+                .get_clip(ingested.clip_id)
+                .expect("get_clip")
+                .expect("clip should exist");
+            assert!(clip.thumbnail_path.is_none());
+        }
+
+        assert!(populate_clip_thumbnail_shared(&db, &ingested).expect("populate thumbnail"));
+        let clip_after = db
+            .lock()
+            .expect("lock db")
+            .get_clip(ingested.clip_id)
+            .expect("get_clip")
+            .expect("clip should exist");
+        assert!(clip_after
+            .thumbnail_path
+            .as_deref()
+            .is_some_and(|p| Path::new(p).is_file()));
     }
 
     #[test]

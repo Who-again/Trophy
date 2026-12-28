@@ -23,6 +23,7 @@ const TRIMMING_SUFFIX: &str = ".trimming.mkv";
 pub enum JobCommand {
     Compress {
         clip_id: i64,
+        trim_to_tail_secs: Option<f64>,
     },
     ApplyTrim {
         clip_id: i64,
@@ -175,7 +176,10 @@ impl JobWorker {
     fn run(&mut self) {
         while let Some(cmd) = self.next_command() {
             match cmd {
-                JobCommand::Compress { clip_id } => self.handle_compress(clip_id),
+                JobCommand::Compress {
+                    clip_id,
+                    trim_to_tail_secs,
+                } => self.handle_compress(clip_id, trim_to_tail_secs),
                 JobCommand::ApplyTrim {
                     clip_id,
                     start_secs,
@@ -215,7 +219,7 @@ impl JobWorker {
             JobCommand::ApplyTrim { clip_id, .. } => {
                 let target = *clip_id;
                 self.queue
-                    .retain(|queued| !matches!(queued, JobCommand::Compress { clip_id } if *clip_id == target));
+                    .retain(|queued| !matches!(queued, JobCommand::Compress { clip_id, .. } if *clip_id == target));
                 self.discard_pending_swap_for(target);
             }
             JobCommand::DeleteClip { clip_id } => {
@@ -223,7 +227,7 @@ impl JobWorker {
                 self.queue.retain(|queued| {
                     !matches!(
                         queued,
-                        JobCommand::Compress { clip_id } | JobCommand::ApplyTrim { clip_id, .. }
+                        JobCommand::Compress { clip_id, .. } | JobCommand::ApplyTrim { clip_id, .. }
                         if *clip_id == target
                     )
                 });
@@ -273,7 +277,7 @@ impl JobWorker {
         }
     }
 
-    fn handle_compress(&mut self, clip_id: i64) {
+    fn handle_compress(&mut self, clip_id: i64, trim_to_tail_secs: Option<f64>) {
         self.discard_pending_swap_for(clip_id);
 
         let (clip, settings) = {
@@ -311,18 +315,25 @@ impl JobWorker {
             }
         };
         let original_size_bytes = clip.original_size_bytes.unwrap_or(original_probe.size_bytes);
+        let tail_trim = trim_to_tail_secs
+            .and_then(|target| media::compute_tail_trim_window(original_probe.duration_secs, target));
+        let expected_probe = ClipProbe {
+            duration_secs: tail_trim.map_or(original_probe.duration_secs, |(_, target)| target),
+            ..original_probe.clone()
+        };
         let tmp_path = temp_path_with_suffix(&raw_path, COMPRESSING_SUFFIX);
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
         self.set_active_compression(Some((clip_id, Arc::clone(&cancel_flag))));
 
         let events_tx = self.events.clone();
-        let compress_res = media::compress_clip(
+        let compress_res = media::compress_clip_with_tail_trim(
             &raw_path,
             &tmp_path,
             settings.encoder,
             settings.compression_preset,
             original_probe.duration_secs,
+            trim_to_tail_secs,
             &cancel_flag,
             move |percent| {
                 let _ = events_tx.send(DaemonEvent::CompressionProgress { clip_id, percent });
@@ -343,7 +354,7 @@ impl JobWorker {
             return;
         }
 
-        let verified = match media::verify_clip_replacement(&original_probe, &tmp_path) {
+        let verified = match media::verify_clip_replacement(&expected_probe, &tmp_path) {
             Ok(probe) => probe,
             Err(err) => {
                 self.set_active_compression(None);
@@ -916,7 +927,10 @@ mod tests {
             .send(JobCommand::SetOpenClip { clip_id: Some(id) })
             .expect("set open clip");
         worker
-            .send(JobCommand::Compress { clip_id: id })
+            .send(JobCommand::Compress {
+                clip_id: id,
+                trim_to_tail_secs: None,
+            })
             .expect("enqueue compress");
 
         recv_event_matching(&mut events_rx, Duration::from_secs(15), |ev| {
@@ -979,7 +993,10 @@ mod tests {
         let worker = spawn_job_worker(Arc::clone(&db), events_tx);
 
         worker
-            .send(JobCommand::Compress { clip_id: id })
+            .send(JobCommand::Compress {
+                clip_id: id,
+                trim_to_tail_secs: None,
+            })
             .expect("enqueue compress");
         worker
             .send(JobCommand::DeleteClip { clip_id: id })
@@ -1194,7 +1211,10 @@ mod tests {
 
         // Start compressing while no clip is open.
         worker
-            .send(JobCommand::Compress { clip_id: id })
+            .send(JobCommand::Compress {
+                clip_id: id,
+                trim_to_tail_secs: None,
+            })
             .expect("enqueue compress");
 
         // Wait until ffmpeg is actively in-flight (< 100% progress), then open the clip.
@@ -1277,7 +1297,10 @@ mod tests {
         let worker = spawn_job_worker(Arc::clone(&db), events_tx);
 
         worker
-            .send(JobCommand::Compress { clip_id: id })
+            .send(JobCommand::Compress {
+                clip_id: id,
+                trim_to_tail_secs: None,
+            })
             .expect("enqueue compress");
 
         recv_event_matching(&mut events_rx, Duration::from_secs(15), |ev| {
@@ -1366,7 +1389,10 @@ mod tests {
         let worker = spawn_job_worker(Arc::clone(&db), events_tx);
 
         worker
-            .send(JobCommand::Compress { clip_id: id })
+            .send(JobCommand::Compress {
+                clip_id: id,
+                trim_to_tail_secs: None,
+            })
             .expect("enqueue compress");
 
         recv_event_matching(&mut events_rx, Duration::from_secs(15), |ev| {
@@ -1484,5 +1510,75 @@ mod tests {
         handle.join();
         handle_clone.join();
         assert!(handle.send(JobCommand::RunPrune).is_err());
+    }
+
+    #[test]
+    fn compress_tail_trim_updates_duration_while_none_preserves_full_length() {
+        let dir = TempDir::new().expect("tempdir");
+        let trimmed_path = dir.path().join("tail_trimmed.mkv");
+        let untrimmed_path = dir.path().join("untrimmed.mkv");
+        generate_two_track_opus_mkv(&trimmed_path, "3.5");
+        generate_two_track_opus_mkv(&untrimmed_path, "3.5");
+
+        let db = Database::open_in_memory().expect("open db");
+        db.save_settings(&AppSettings {
+            encoder: Encoder::X264,
+            compression_preset: CompressionPreset::Fast,
+            clips_dir: dir.path().to_string_lossy().into_owned(),
+            ..AppSettings::default()
+        })
+        .expect("save settings");
+        let trimmed_id = insert_clip_for_file(&db, &trimmed_path, CompressionStatus::Queued);
+        let untrimmed_id = insert_clip_for_file(&db, &untrimmed_path, CompressionStatus::Queued);
+        let db = Arc::new(Mutex::new(db));
+
+        let (events_tx, mut events_rx) = broadcast::channel(64);
+        let worker = spawn_job_worker(Arc::clone(&db), events_tx);
+
+        worker
+            .send(JobCommand::Compress {
+                clip_id: trimmed_id,
+                trim_to_tail_secs: Some(2.0),
+            })
+            .expect("enqueue tail-trimmed compress");
+        recv_event_matching(&mut events_rx, Duration::from_secs(20), |ev| {
+            matches!(ev, DaemonEvent::CompressionFinished { clip_id } if *clip_id == trimmed_id)
+        });
+
+        worker
+            .send(JobCommand::Compress {
+                clip_id: untrimmed_id,
+                trim_to_tail_secs: None,
+            })
+            .expect("enqueue untrimmed compress");
+        recv_event_matching(&mut events_rx, Duration::from_secs(20), |ev| {
+            matches!(ev, DaemonEvent::CompressionFinished { clip_id } if *clip_id == untrimmed_id)
+        });
+
+        let guard = db.lock().expect("lock db");
+        let trimmed = guard
+            .get_clip(trimmed_id)
+            .expect("query trimmed")
+            .expect("trimmed exists");
+        assert_eq!(trimmed.audio_track_count, 2);
+        assert!(
+            (trimmed.duration_secs - 2.0).abs() < 0.25,
+            "expected ~2.0s after tail trim, got {:.3}s",
+            trimmed.duration_secs
+        );
+
+        let untrimmed = guard
+            .get_clip(untrimmed_id)
+            .expect("query untrimmed")
+            .expect("untrimmed exists");
+        assert_eq!(untrimmed.audio_track_count, 2);
+        assert!(
+            (untrimmed.duration_secs - 3.5).abs() < 0.25,
+            "expected ~3.5s without tail trim, got {:.3}s",
+            untrimmed.duration_secs
+        );
+        drop(guard);
+
+        worker.join();
     }
 }

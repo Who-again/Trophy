@@ -7,8 +7,8 @@ pub mod server;
 pub mod tray;
 
 pub use ingest::{
-    ingest_clip_file, notify_clip_saved, recover_incoming_clips, wait_for_new_complete_mkv,
-    IncomingRecoveryReport,
+    ingest_clip_file, notify_clip_save_failed, notify_clip_saved, recover_incoming_clips,
+    wait_for_new_complete_mkv, IncomingRecoveryReport,
 };
 pub use jobs::{recover_interrupted_jobs, spawn_job_worker, JobCommand, JobHandle};
 pub use keybinds::{spawn_reload_listener, KeybindManager};

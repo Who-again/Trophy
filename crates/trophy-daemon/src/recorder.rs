@@ -32,6 +32,10 @@ pub fn build_gsr_args(
     args.push("-r".to_string());
     args.push(settings.replay_length_secs.to_string());
 
+    // Tighter GOP interval (1s vs default 2s) halves raw replay buffer overshoot before tail-trim.
+    args.push("-keyint".to_string());
+    args.push("1".to_string());
+
     match settings.encoder {
         Encoder::NvencH264 => {
             args.push("-k".to_string());
@@ -418,6 +422,7 @@ mod tests {
         assert!(has_flag_pair(&args, "-ac", "opus"), "args: {args:?}");
         assert!(has_flag_pair(&args, "-k", "hevc"), "args: {args:?}");
         assert!(has_flag_pair(&args, "-r", "30"), "args: {args:?}");
+        assert!(has_flag_pair(&args, "-keyint", "1"), "args: {args:?}");
         assert!(has_flag_pair(&args, "-f", "60"), "args: {args:?}");
         assert!(
             has_flag_pair(&args, "-o", "/tmp/trophy/.incoming"),

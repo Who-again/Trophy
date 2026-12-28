@@ -17,6 +17,7 @@ pub const TEXT_MUTED: u32 = 0x767676;
 
 pub const ACCENT_BLUE: u32 = 0x0078D4;
 pub const ACCENT_BLUE_TEXT: u32 = 0x3794FF;
+pub const DISCORD_BLURPLE: u32 = 0x5865F2;
 pub const SAVED_GOLD: u32 = 0xCCA700;
 pub const SAVED_GOLD_TEXT: u32 = 0xE5C07B;
 pub const DANGER_RED: u32 = 0xF14C4C;
@@ -57,6 +58,7 @@ mod tests {
 
         assert_eq!(ACCENT_BLUE, 0x0078D4);
         assert_eq!(ACCENT_BLUE_TEXT, 0x3794FF);
+        assert_eq!(DISCORD_BLURPLE, 0x5865F2);
         assert_eq!(SAVED_GOLD, 0xCCA700);
         assert_eq!(SAVED_GOLD_TEXT, 0xE5C07B);
         assert_eq!(DANGER_RED, 0xF14C4C);

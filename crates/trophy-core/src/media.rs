@@ -17,6 +17,7 @@ const DISCORD_MAX_BYTES: u64 = 10_000_000;
 const DISCORD_MIN_VIDEO_BITRATE_KBPS: u32 = 250;
 const DISCORD_AUDIO_BITRATE_KBPS: u32 = 96;
 const VERIFY_DURATION_TOLERANCE_SECS: f64 = 1.0;
+pub const TAIL_TRIM_TOLERANCE_SECS: f64 = 0.15;
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 pub const THUMBNAIL_WIDTH: u32 = 384;
 pub const THUMBNAIL_HEIGHT: u32 = 216;
@@ -259,6 +260,27 @@ pub fn build_discord_audio_filter(params: &DiscordExportParams) -> Option<String
     }
 }
 
+/// Returns `(start_secs, target_duration_secs)` when `actual_duration_secs` exceeds
+/// `target_duration_secs + TAIL_TRIM_TOLERANCE_SECS`, trimming excess off the start.
+pub fn compute_tail_trim_window(
+    actual_duration_secs: f64,
+    target_duration_secs: f64,
+) -> Option<(f64, f64)> {
+    if !actual_duration_secs.is_finite()
+        || !target_duration_secs.is_finite()
+        || target_duration_secs <= 0.0
+    {
+        return None;
+    }
+    if actual_duration_secs <= target_duration_secs + TAIL_TRIM_TOLERANCE_SECS {
+        return None;
+    }
+    Some((
+        actual_duration_secs - target_duration_secs,
+        target_duration_secs,
+    ))
+}
+
 /// Compresses a stored `.mkv` clip while copying all Opus audio tracks losslessly.
 pub fn compress_clip(
     input: &Path,
@@ -267,12 +289,41 @@ pub fn compress_clip(
     preset: CompressionPreset,
     duration_secs: f64,
     cancel_flag: &AtomicBool,
+    on_progress: impl FnMut(u8),
+) -> Result<()> {
+    compress_clip_with_tail_trim(
+        input,
+        tmp_output,
+        encoder,
+        preset,
+        duration_secs,
+        None,
+        cancel_flag,
+        on_progress,
+    )
+}
+
+/// Compresses a stored `.mkv` clip, optionally trimming leading excess so the output ends
+/// at the clip's end and matches `trim_to_tail_secs` while copying all Opus audio tracks.
+#[allow(clippy::too_many_arguments)]
+pub fn compress_clip_with_tail_trim(
+    input: &Path,
+    tmp_output: &Path,
+    encoder: Encoder,
+    preset: CompressionPreset,
+    duration_secs: f64,
+    trim_to_tail_secs: Option<f64>,
+    cancel_flag: &AtomicBool,
     mut on_progress: impl FnMut(u8),
 ) -> Result<()> {
     if cancel_flag.load(Ordering::Relaxed) {
         remove_file_if_present(tmp_output);
         bail!("compression cancelled");
     }
+
+    let tail_trim =
+        trim_to_tail_secs.and_then(|target| compute_tail_trim_window(duration_secs, target));
+    let progress_duration = tail_trim.map_or(duration_secs, |(_, target)| target);
 
     let mut cmd = Command::new("ffmpeg");
     cmd.args([
@@ -285,14 +336,21 @@ pub fn compress_clip(
         "pipe:1",
         "-i",
     ])
-    .arg(input)
-    .args(["-map", "0:v:0", "-map", "0:a?"])
-    .args(video_encoder_args(encoder, preset))
-    .args(["-c:a", "copy", "-f", "matroska"])
-    .arg(tmp_output)
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    .arg(input);
+
+    if let Some((start_secs, target_secs)) = tail_trim {
+        let start_arg = format!("{start_secs:.3}");
+        let duration_arg = format!("{target_secs:.3}");
+        cmd.args(["-ss", &start_arg, "-t", &duration_arg]);
+    }
+
+    cmd.args(["-map", "0:v:0", "-map", "0:a?"])
+        .args(video_encoder_args(encoder, preset))
+        .args(["-c:a", "copy", "-f", "matroska"])
+        .arg(tmp_output)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().context("failed to spawn ffmpeg for compression")?;
 
@@ -334,7 +392,7 @@ pub fn compress_clip(
         match rx.recv_timeout(CANCEL_POLL_INTERVAL) {
             Ok(line) => {
                 if let Some(out_us) = parse_progress_time_us(&line) {
-                    if let Some(pct) = compute_progress_percent(out_us, duration_secs) {
+                    if let Some(pct) = compute_progress_percent(out_us, progress_duration) {
                         if last_percent.is_none_or(|prev| pct > prev) {
                             last_percent = Some(pct);
                             on_progress(pct);
@@ -868,6 +926,55 @@ mod tests {
             progress_values.contains(&100),
             "expected progress updates to include 100, got {progress_values:?}"
         );
+    }
+
+    #[test]
+    fn compute_tail_trim_window_handles_bounds_and_tolerance() {
+        assert_eq!(compute_tail_trim_window(30.0, 30.0), None);
+        assert_eq!(compute_tail_trim_window(30.15, 30.0), None);
+        assert_eq!(compute_tail_trim_window(29.0, 30.0), None);
+
+        let (start, target) =
+            compute_tail_trim_window(31.4, 30.0).expect("overshoot above tolerance should trim");
+        assert!((start - 1.4).abs() < 1e-6);
+        assert_eq!(target, 30.0);
+
+        assert_eq!(compute_tail_trim_window(f64::NAN, 30.0), None);
+        assert_eq!(compute_tail_trim_window(31.0, f64::INFINITY), None);
+        assert_eq!(compute_tail_trim_window(31.0, 0.0), None);
+        assert_eq!(compute_tail_trim_window(31.0, -5.0), None);
+    }
+
+    #[test]
+    fn compress_clip_with_tail_trim_trims_leading_excess_and_preserves_audio() {
+        let dir = TempDir::new().unwrap();
+        let input = generate_two_track_opus_mkv(&dir, "tail_trim_input.mkv", "3.5");
+        let tmp_output = dir.path().join("tail_trim_output.mkv.tmp");
+
+        let original = probe_clip(&input).unwrap();
+        let cancel_flag = AtomicBool::new(false);
+        let mut progress_values = Vec::new();
+
+        compress_clip_with_tail_trim(
+            &input,
+            &tmp_output,
+            Encoder::X264,
+            CompressionPreset::Fast,
+            original.duration_secs,
+            Some(2.0),
+            &cancel_flag,
+            |pct| progress_values.push(pct),
+        )
+        .unwrap();
+
+        let probe = probe_clip(&tmp_output).unwrap();
+        assert_eq!(probe.audio_track_count, 2);
+        assert!(
+            (probe.duration_secs - 2.0).abs() < 0.25,
+            "expected tail-trimmed duration ~2.0s, got {:.3}s",
+            probe.duration_secs
+        );
+        assert!(progress_values.contains(&100));
     }
 
     #[test]

@@ -186,7 +186,10 @@ fn e2e_ingest_compress_trim_prune_and_discord_export() {
 
     // Compress clip 1 and verify atomic replacement preserving 2 Opus audio tracks.
     worker
-        .send(JobCommand::Compress { clip_id: clip1_id })
+        .send(JobCommand::Compress {
+            clip_id: clip1_id,
+            trim_to_tail_secs: None,
+        })
         .expect("enqueue compress");
     recv_event_matching(&mut events_rx, Duration::from_secs(30), |ev| {
         matches!(ev, DaemonEvent::CompressionFinished { clip_id } if *clip_id == clip1_id)

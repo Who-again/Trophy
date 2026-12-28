@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    canvas, container_query, div, img, prelude::*, px, relative, AnyElement, Bounds, Context,
+    canvas, container_query, div, img, prelude::*, px, relative, svg, AnyElement, Bounds, Context,
     Entity, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit,
     Pixels, RenderImage, Window,
 };
@@ -24,6 +24,15 @@ use crate::thumbnail_cache::LruThumbnailCache;
 
 pub const MIN_TRIM_SPAN_SECS: f64 = 0.5;
 const STEP_SECS: f64 = 5.0;
+const DISCORD_ICON_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#FFFFFF" d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg>"##;
+
+pub fn save_clip_action_label(is_saved: bool) -> &'static str {
+    if is_saved {
+        "Unsave Clip"
+    } else {
+        "Save Clip"
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrimHandle {
@@ -1340,7 +1349,6 @@ fn render_breadcrumb(
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
     let clip_id = clip.id;
-    let is_saved = clip.is_saved;
 
     div()
         .flex_none()
@@ -1351,7 +1359,6 @@ fn render_breadcrumb(
         .bg(theme::color(theme::BG_CANVAS))
         .flex()
         .items_center()
-        .justify_between()
         .gap_3()
         .child(
             div()
@@ -1416,40 +1423,6 @@ fn render_breadcrumb(
                             game_name.to_string()
                         }),
                 ),
-        )
-        .child(
-            div()
-                .id("player-breadcrumb-saved")
-                .cursor_pointer()
-                .flex_none()
-                .h(px(28.0))
-                .px_2p5()
-                .rounded(px(4.0))
-                .border_1()
-                .flex()
-                .items_center()
-                .font_family(theme::FONT_MONO)
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .when(is_saved, |el| {
-                    el.bg(theme::with_alpha(theme::SAVED_GOLD, 0.2))
-                        .border_color(theme::color(theme::SAVED_GOLD))
-                        .text_color(theme::color(theme::SAVED_GOLD_TEXT))
-                        .child("★ SAVED")
-                })
-                .when(!is_saved, |el| {
-                    el.bg(theme::color(theme::BG_CONTROL))
-                        .border_color(theme::color(theme::BORDER_CONTROL))
-                        .text_color(theme::color(theme::TEXT_SECONDARY))
-                        .hover(|s| {
-                            s.border_color(theme::color(theme::SAVED_GOLD))
-                                .text_color(theme::color(theme::SAVED_GOLD_TEXT))
-                        })
-                        .child("☆ SAVE")
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_saved(clip_id, cx);
-                })),
         )
         .into_any_element()
 }
@@ -2841,90 +2814,27 @@ fn render_inspector(
         .flex()
         .flex_col()
         .gap_3p5()
-        // ★ Saved Clip protection card
-        .child(
-            div()
-                .p_3p5()
-                .rounded(px(8.0))
-                .border_1()
-                .when(is_saved, |el| {
-                    el.bg(theme::with_alpha(theme::SAVED_GOLD, 0.14))
-                        .border_color(theme::with_alpha(theme::SAVED_GOLD, 0.65))
-                })
-                .when(!is_saved, |el| {
-                    el.bg(theme::color(theme::BG_CARD))
-                        .border_color(theme::color(theme::BORDER_DIV))
-                })
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if is_saved {
-                                    theme::color(theme::SAVED_GOLD_TEXT)
-                                } else {
-                                    theme::color(theme::TEXT_PRIMARY)
-                                })
-                                .child(if is_saved {
-                                    "★ Saved Clip"
-                                } else {
-                                    "☆ Unsaved Clip"
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme::color(theme::TEXT_SECONDARY))
-                                .child(if is_saved {
-                                    "Protected from auto-pruning."
-                                } else {
-                                    "Auto-prune may delete based on age or storage cap."
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("inspector-save-toggle")
-                        .cursor_pointer()
-                        .flex_none()
-                        .h(px(30.0))
-                        .px_3()
-                        .rounded(px(6.0))
-                        .border_1()
-                        .flex()
-                        .items_center()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .when(is_saved, |el| {
-                            el.bg(theme::color(theme::SAVED_GOLD))
-                                .border_color(theme::color(theme::SAVED_GOLD_TEXT))
-                                .text_color(theme::color(theme::BG_VIEWPORT))
-                                .child("Protected")
-                        })
-                        .when(!is_saved, |el| {
-                            el.bg(theme::color(theme::BG_CONTROL))
-                                .border_color(theme::color(theme::BORDER_CONTROL))
-                                .text_color(theme::color(theme::TEXT_LABEL))
-                                .hover(|s| {
-                                    s.border_color(theme::color(theme::SAVED_GOLD))
-                                        .text_color(theme::color(theme::SAVED_GOLD_TEXT))
-                                })
-                                .child("Save Clip")
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_saved(clip_id, cx);
-                        })),
-                ),
-        )
+        // ★ Saved Clip banner (hidden completely when unsaved)
+        .when(is_saved, |el| {
+            el.child(
+                div()
+                    .h(px(35.0))
+                    .px_3p5()
+                    .rounded(px(8.0))
+                    .bg(theme::with_alpha(theme::SAVED_GOLD, 0.14))
+                    .border_1()
+                    .border_color(theme::with_alpha(theme::SAVED_GOLD, 0.65))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::color(theme::SAVED_GOLD_TEXT))
+                            .child("★ Saved Clip"),
+                    ),
+            )
+        })
         // Metadata editor card (TITLE / GAME TAG / DESCRIPTION)
         .child(
             div()
@@ -3192,36 +3102,93 @@ fn render_inspector(
                             ),
                     )
                 })
-                // Primary Discord export CTA
+                // Primary row: Export to Discord + Save/Unsave Clip
                 .child(
                     div()
-                        .id("action-export-discord")
-                        .h(px(36.0))
-                        .px_3()
-                        .rounded(px(6.0))
-                        .bg(if export_busy {
-                            theme::with_alpha(theme::ACCENT_BLUE, 0.55)
-                        } else {
-                            theme::color(theme::ACCENT_BLUE)
-                        })
                         .flex()
+                        .flex_row()
                         .items_center()
-                        .justify_center()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::color(theme::TEXT_PRIMARY))
-                        .when(!export_busy, |el| {
-                            el.cursor_pointer()
-                                .hover(|s| s.opacity(0.92))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    start_discord_export(this, cx);
+                        .gap_3()
+                        .child(
+                            div()
+                                .id("action-export-discord")
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(36.0))
+                                .px_3()
+                                .rounded(px(6.0))
+                                .bg(if export_busy {
+                                    theme::with_alpha(theme::DISCORD_BLURPLE, 0.55)
+                                } else {
+                                    theme::color(theme::DISCORD_BLURPLE)
+                                })
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .gap_1p5()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(gpui::white())
+                                .when(!export_busy, |el| {
+                                    el.cursor_pointer()
+                                        .hover(|s| s.opacity(0.92))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            start_discord_export(this, cx);
+                                        }))
+                                })
+                                .child(if export_busy {
+                                    "Exporting..."
+                                } else {
+                                    "Export to Discord"
+                                })
+                                .child(
+                                    svg()
+                                        .data(DISCORD_ICON_SVG)
+                                        .size(px(15.0))
+                                        .flex_none()
+                                        .text_color(gpui::white()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("action-save-clip")
+                                .cursor_pointer()
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(36.0))
+                                .px_3()
+                                .rounded(px(6.0))
+                                .border_1()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .when(is_saved, |el| {
+                                    el.bg(theme::with_alpha(theme::SAVED_GOLD, 0.14))
+                                        .border_color(theme::with_alpha(theme::SAVED_GOLD, 0.65))
+                                        .text_color(theme::color(theme::SAVED_GOLD_TEXT))
+                                        .hover(|s| s.bg(theme::with_alpha(theme::SAVED_GOLD, 0.22)))
+                                })
+                                .when(!is_saved, |el| {
+                                    el.bg(theme::color(theme::BG_CONTROL))
+                                        .border_color(theme::color(theme::BORDER_CONTROL))
+                                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                                        .hover(|s| {
+                                            s.bg(theme::with_alpha(theme::SAVED_GOLD, 0.14))
+                                                .border_color(theme::with_alpha(
+                                                    theme::SAVED_GOLD,
+                                                    0.65,
+                                                ))
+                                                .text_color(theme::color(theme::SAVED_GOLD_TEXT))
+                                        })
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_saved(clip_id, cx);
                                 }))
-                        })
-                        .child(if export_busy {
-                            "Exporting for Discord..."
-                        } else {
-                            "Export / Copy for Discord (< 10 MB)"
-                        }),
+                                .child(save_clip_action_label(is_saved)),
+                        ),
                 )
                 // Apply Trim
                 .child(
@@ -3954,5 +3921,17 @@ mod tests {
             resolve_player_escape(None, false, false),
             PlayerEscapeAction::ExitToLibrary
         );
+    }
+
+    #[test]
+    fn save_clip_button_label_and_discord_svg_are_valid() {
+        assert_eq!(save_clip_action_label(false), "Save Clip");
+        assert_eq!(save_clip_action_label(true), "Unsave Clip");
+
+        let svg_str = std::str::from_utf8(DISCORD_ICON_SVG).expect("valid UTF-8 SVG");
+        assert!(svg_str.starts_with("<svg"));
+        assert!(svg_str.contains(r#"viewBox="0 0 24 24""#));
+        assert!(svg_str.contains("<path"));
+        assert!(svg_str.ends_with("</svg>"));
     }
 }
