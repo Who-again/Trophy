@@ -736,7 +736,10 @@ fn row_to_clip(row: &Row<'_>) -> rusqlite::Result<Clip> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{CompressionPreset, Encoder, Resolution};
+    use crate::models::{
+        BuiltInTheme, CompressionPreset, CompressionStatus, CustomSound, CustomThemePreset,
+        Encoder, Resolution, ThemeConfig,
+    };
     use rusqlite::Connection;
     use tempfile::TempDir;
 
@@ -792,6 +795,14 @@ mod tests {
     #[test]
     fn settings_round_trip() {
         let db = Database::open_in_memory().unwrap();
+        let custom_theme_cfg = ThemeConfig {
+            surface_base: 0x181E29,
+            accent: 0x38BDF8,
+            canvas_override: Some(0x10141C),
+            sidebar_override: Some(0x121620),
+            card_override: Some(0x1D2330),
+            control_override: Some(0x252D3D),
+        };
         let modified = AppSettings {
             replay_length_secs: 45,
             fps: 120,
@@ -814,10 +825,47 @@ mod tests {
             max_unsaved_gb: 25,
             max_unsaved_days: 30,
             discord_limit_mb: 50,
+            theme_preset_id: "custom:cyber_slate".to_string(),
+            theme: custom_theme_cfg,
+            custom_themes: vec![CustomThemePreset {
+                id: "custom:cyber_slate".to_string(),
+                name: "Cyber Slate".to_string(),
+                config: custom_theme_cfg,
+            }],
+            notification_sound_id: "custom:ping".to_string(),
+            notification_volume: 65,
+            custom_sounds: vec![CustomSound {
+                id: "custom:ping".to_string(),
+                display_name: "Ping".to_string(),
+                file_path: "/tmp/sounds/ping.ogg".to_string(),
+                format: "OGG".to_string(),
+            }],
         };
         db.save_settings(&modified).unwrap();
         let reloaded = db.load_settings().unwrap();
         assert_eq!(reloaded, modified);
+    }
+
+    #[test]
+    fn load_settings_defaults_missing_theme_and_sound_fields() {
+        let db = Database::open_in_memory().unwrap();
+        {
+            let conn = db.lock_conn();
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                params!["replay_length_secs", "45"],
+            )
+            .unwrap();
+        }
+
+        let loaded = db.load_settings().unwrap();
+        assert_eq!(loaded.replay_length_secs, 45);
+        assert_eq!(loaded.theme_preset_id, "vscode_dark");
+        assert_eq!(loaded.theme, BuiltInTheme::VsCodeDark.default_config());
+        assert!(loaded.custom_themes.is_empty());
+        assert_eq!(loaded.notification_sound_id, "system_default");
+        assert_eq!(loaded.notification_volume, 80);
+        assert!(loaded.custom_sounds.is_empty());
     }
 
     #[test]
