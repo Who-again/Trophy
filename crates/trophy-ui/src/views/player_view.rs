@@ -1020,16 +1020,17 @@ pub fn render_player(
     window: &mut Window,
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
+    let p = theme::active();
     if app.player.is_none() {
         return div()
             .flex_1()
             .h_full()
-            .bg(theme::color(theme::BG_CANVAS))
+            .bg(theme::color(p.bg_canvas))
             .flex()
             .items_center()
             .justify_center()
             .text_size(px(13.0))
-            .text_color(theme::color(theme::TEXT_SECONDARY))
+            .text_color(theme::color(p.text_secondary))
             .child("Clip not loaded.")
             .into_any_element();
     }
@@ -1098,11 +1099,12 @@ pub fn render_player(
             left_clip_id,
             right_clip_id,
             timeline_bounds,
+            p,
             cx,
         );
     }
 
-    let breadcrumb = render_breadcrumb(clip, title, game_name, cx);
+    let breadcrumb = render_breadcrumb(clip, title, game_name, p, cx);
     let preflight_banner = app.preflight_banner.as_deref();
     let status_banner = app.status_banner.as_ref();
 
@@ -1115,6 +1117,7 @@ pub fn render_player(
         finished,
         position,
         duration,
+        p,
         cx,
     );
     let viewport_row = div()
@@ -1128,6 +1131,7 @@ pub fn render_player(
             "‹",
             left_clip_id,
             false,
+            p,
             cx,
         ))
         .child(div().flex_1().min_w_0().child(viewport))
@@ -1136,6 +1140,7 @@ pub fn render_player(
             "›",
             right_clip_id,
             false,
+            p,
             cx,
         ));
     let playback_card = render_playback_and_trim_card(
@@ -1147,6 +1152,7 @@ pub fn render_player(
         trim_end,
         loop_playback,
         timeline_bounds,
+        p,
         cx,
     );
     let mixer_card = render_audio_mixer_card(
@@ -1157,6 +1163,7 @@ pub fn render_player(
         track2_muted,
         track1_bounds,
         track2_bounds,
+        p,
         cx,
     );
     let inspector_content = render_inspector(
@@ -1174,6 +1181,7 @@ pub fn render_player(
         duration,
         trim_start,
         trim_end,
+        p,
         cx,
     );
 
@@ -1183,7 +1191,7 @@ pub fn render_player(
         .min_w_0()
         .flex()
         .flex_col()
-        .bg(theme::color(theme::BG_CANVAS))
+        .bg(theme::color(p.bg_canvas))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
@@ -1268,9 +1276,9 @@ pub fn render_player(
                                 .flex_none()
                                 .h_full()
                                 .overflow_y_scroll()
-                                .bg(theme::color(theme::BG_SIDEBAR))
+                                .bg(theme::color(p.bg_sidebar))
                                 .border_l_1()
-                                .border_color(theme::color(theme::BORDER_SHELL))
+                                .border_color(theme::color(p.border_shell))
                                 .p_4()
                                 .flex()
                                 .flex_col()
@@ -1292,6 +1300,8 @@ fn render_inline_banner(
     message: &str,
     on_dismiss: Option<DismissFn>,
 ) -> AnyElement {
+    let p = theme::active();
+    let canvas_ink = p.canvas_ink();
     div()
         .id(id)
         .flex_none()
@@ -1320,7 +1330,7 @@ fn render_inline_banner(
                 .child(
                     div()
                         .text_size(px(12.0))
-                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(theme::color(canvas_ink.primary))
                         .child(message.to_string()),
                 ),
         )
@@ -1333,8 +1343,8 @@ fn render_inline_banner(
                     .py_0p5()
                     .rounded(px(4.0))
                     .text_size(px(11.0))
-                    .text_color(theme::color(theme::TEXT_SECONDARY))
-                    .hover(|s| s.text_color(theme::color(theme::TEXT_PRIMARY)))
+                    .text_color(theme::color(canvas_ink.secondary))
+                    .hover(move |s| s.text_color(theme::color(canvas_ink.primary)))
                     .on_click(handler)
                     .child("Dismiss"),
             )
@@ -1346,8 +1356,12 @@ fn render_breadcrumb(
     clip: &Clip,
     title: &str,
     game_name: &str,
+    p: theme::ThemePalette,
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
+    let canvas_ink = p.canvas_ink();
+    let control_ink = p.control_ink();
+    let sidebar_ink = p.sidebar_ink();
     let clip_id = clip.id;
 
     div()
@@ -1355,8 +1369,8 @@ fn render_breadcrumb(
         .h(px(56.0))
         .px_5()
         .border_b_1()
-        .border_color(theme::color(theme::BORDER_SHELL))
-        .bg(theme::color(theme::BG_CANVAS))
+        .border_color(theme::color(p.border_shell))
+        .bg(theme::color(p.bg_canvas))
         .flex()
         .items_center()
         .gap_3()
@@ -1374,14 +1388,14 @@ fn render_breadcrumb(
                         .h(px(30.0))
                         .px_3()
                         .rounded(px(6.0))
-                        .bg(theme::color(theme::BG_CONTROL))
+                        .bg(theme::color(p.bg_control))
                         .border_1()
-                        .border_color(theme::color(theme::BORDER_CONTROL))
+                        .border_color(theme::color(p.border_control))
                         .flex()
                         .items_center()
                         .text_size(px(12.0))
-                        .text_color(theme::color(theme::TEXT_LABEL))
-                        .hover(|s| s.bg(theme::color(theme::BG_CARD)))
+                        .text_color(theme::color(control_ink.label))
+                        .hover(move |s| s.bg(theme::color(p.bg_card)))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.navigate(Route::Library, window, cx);
                         }))
@@ -1390,7 +1404,7 @@ fn render_breadcrumb(
                 .child(
                     div()
                         .text_size(px(12.0))
-                        .text_color(theme::color(theme::TEXT_MUTED))
+                        .text_color(theme::color(canvas_ink.muted))
                         .child("/"),
                 )
                 .child(
@@ -1398,7 +1412,7 @@ fn render_breadcrumb(
                         .min_w_0()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(theme::color(canvas_ink.primary))
                         .text_ellipsis()
                         .child(if title.trim().is_empty() {
                             format!("Clip #{clip_id}")
@@ -1412,11 +1426,11 @@ fn render_breadcrumb(
                         .px_2()
                         .py_0p5()
                         .rounded(px(4.0))
-                        .bg(theme::color(theme::BG_SIDEBAR))
+                        .bg(theme::color(p.bg_sidebar))
                         .border_1()
-                        .border_color(theme::color(theme::BORDER_DIV))
+                        .border_color(theme::color(p.border_div))
                         .text_size(px(11.0))
-                        .text_color(theme::color(theme::TEXT_LABEL))
+                        .text_color(theme::color(sidebar_ink.label))
                         .child(if game_name.trim().is_empty() {
                             "Desktop".to_string()
                         } else {
@@ -1427,7 +1441,8 @@ fn render_breadcrumb(
         .into_any_element()
 }
 
-fn render_play_overlay(finished: bool) -> AnyElement {
+fn render_play_overlay(finished: bool, p: theme::ThemePalette) -> AnyElement {
+    let viewport_accent_text = p.accent_text_on(p.bg_viewport);
     div()
         .absolute()
         .inset_0()
@@ -1440,15 +1455,15 @@ fn render_play_overlay(finished: bool) -> AnyElement {
             div()
                 .size(px(64.0))
                 .rounded_full()
-                .bg(theme::with_alpha(theme::BG_VIEWPORT, 0.8))
+                .bg(theme::with_alpha(p.bg_viewport, 0.8))
                 .border_2()
-                .border_color(theme::with_alpha(theme::ACCENT_BLUE_TEXT, 0.9))
+                .border_color(theme::with_alpha(viewport_accent_text, 0.9))
                 .flex()
                 .items_center()
                 .justify_center()
                 .when(!finished, |el| el.pl_1())
                 .text_size(px(if finished { 26.0 } else { 22.0 }))
-                .text_color(theme::color(theme::TEXT_PRIMARY))
+                .text_color(gpui::white())
                 .child(if finished { "↺" } else { "▶" }),
         )
         .when(finished, |el| {
@@ -1457,10 +1472,10 @@ fn render_play_overlay(finished: bool) -> AnyElement {
                     .px_2p5()
                     .py_1()
                     .rounded(px(4.0))
-                    .bg(theme::with_alpha(theme::BG_VIEWPORT, 0.82))
+                    .bg(theme::with_alpha(p.bg_viewport, 0.82))
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme::color(theme::TEXT_PRIMARY))
+                    .text_color(gpui::white())
                     .child("Click to replay"),
             )
         })
@@ -1482,6 +1497,7 @@ fn render_media_switch_button(
     chevron: &'static str,
     target_clip_id: Option<i64>,
     fullscreen: bool,
+    p: theme::ThemePalette,
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
     let base = div()
@@ -1497,20 +1513,20 @@ fn render_media_switch_button(
         .font_weight(FontWeight::SEMIBOLD)
         .child(chevron);
 
+    let bg_hex = if fullscreen { p.bg_sidebar } else { p.bg_card };
+    let ink = theme::ThemePalette::ink_on(bg_hex);
+    let hover_accent = p.accent_text_on(p.bg_control);
+
     match target_clip_id {
         Some(next_id) => base
             .cursor_pointer()
-            .bg(theme::color(if fullscreen {
-                theme::BG_SIDEBAR
-            } else {
-                theme::BG_CARD
-            }))
-            .border_color(theme::color(theme::BORDER_DIV))
-            .text_color(theme::color(theme::TEXT_PRIMARY))
-            .hover(|s| {
-                s.bg(theme::color(theme::BG_CONTROL))
-                    .border_color(theme::color(theme::ACCENT_BLUE_TEXT))
-                    .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+            .bg(theme::color(bg_hex))
+            .border_color(theme::color(p.border_div))
+            .text_color(theme::color(ink.primary))
+            .hover(move |s| {
+                s.bg(theme::color(p.bg_control))
+                    .border_color(theme::color(hover_accent))
+                    .text_color(theme::color(hover_accent))
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -1519,9 +1535,9 @@ fn render_media_switch_button(
             .into_any_element(),
         None => base
             .cursor_default()
-            .bg(theme::with_alpha(theme::BG_CARD, 0.4))
-            .border_color(theme::with_alpha(theme::BORDER_DIV, 0.45))
-            .text_color(theme::with_alpha(theme::TEXT_MUTED, 0.4))
+            .bg(theme::with_alpha(p.bg_card, 0.4))
+            .border_color(theme::with_alpha(p.border_div, 0.45))
+            .text_color(theme::with_alpha(ink.muted, 0.4))
             .into_any_element(),
     }
 }
@@ -1541,8 +1557,13 @@ fn render_fullscreen_player(
     left_clip_id: Option<i64>,
     right_clip_id: Option<i64>,
     timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
+    p: theme::ThemePalette,
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
+    let sidebar_ink = p.sidebar_ink();
+    let control_ink = p.control_ink();
+    let sidebar_accent_text = p.accent_text_on(p.bg_sidebar);
+    let viewport_accent_text = p.accent_text_on(p.bg_viewport);
     let has_frame = current_image.is_some();
     let thumb_path = (!has_frame)
         .then(|| {
@@ -1580,7 +1601,7 @@ fn render_fullscreen_player(
         .size_full()
         .flex()
         .flex_col()
-        .bg(theme::color(theme::BG_VIEWPORT))
+        .bg(theme::color(p.bg_viewport))
         .child(
             div()
                 .flex_1()
@@ -1597,6 +1618,7 @@ fn render_fullscreen_player(
                     "‹",
                     left_clip_id,
                     true,
+                    p,
                     cx,
                 ))
                 .child(
@@ -1609,7 +1631,7 @@ fn render_fullscreen_player(
                         .h_full()
                         .rounded(px(8.0))
                         .overflow_hidden()
-                        .bg(theme::color(theme::BG_VIEWPORT))
+                        .bg(theme::color(p.bg_viewport))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(player_state) = this.player.as_mut() {
                         if let Some(player) = player_state.player.as_ref() {
@@ -1641,7 +1663,7 @@ fn render_fullscreen_player(
                                 .items_center()
                                 .justify_center()
                                 .text_size(px(12.0))
-                                .text_color(theme::color(theme::TEXT_MUTED))
+                                .text_color(theme::color(0x9D9D9D))
                                 .child("Loading video frame..."),
                         )
                     })
@@ -1651,7 +1673,7 @@ fn render_fullscreen_player(
                         div()
                             .absolute()
                             .inset_0()
-                            .bg(theme::with_alpha(theme::BG_VIEWPORT, 0.85))
+                            .bg(theme::with_alpha(p.bg_viewport, 0.85))
                             .flex()
                             .flex_col()
                             .items_center()
@@ -1670,7 +1692,7 @@ fn render_fullscreen_player(
                                     .max_w(px(560.0))
                                     .text_center()
                                     .text_size(px(11.0))
-                                    .text_color(theme::color(theme::TEXT_SECONDARY))
+                                    .text_color(theme::color(0xCCCCCC))
                                     .child(err.to_string()),
                             ),
                     )
@@ -1689,12 +1711,12 @@ fn render_fullscreen_player(
                                 .px_2p5()
                                 .py_1()
                                 .rounded(px(4.0))
-                                .bg(theme::with_alpha(theme::BG_VIEWPORT, 0.84))
+                                .bg(theme::with_alpha(p.bg_viewport, 0.84))
                                 .border_1()
-                                .border_color(theme::with_alpha(theme::BORDER_CONTROL, 0.8))
+                                .border_color(theme::with_alpha(0xFFFFFF, 0.25))
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::color(theme::TEXT_PRIMARY))
+                                .text_color(gpui::white())
                                 .child(display_title),
                         )
                         .child(
@@ -1702,12 +1724,12 @@ fn render_fullscreen_player(
                                 .px_2()
                                 .py_1()
                                 .rounded(px(4.0))
-                                .bg(theme::with_alpha(theme::BG_VIEWPORT, 0.84))
+                                .bg(theme::with_alpha(p.bg_viewport, 0.84))
                                 .border_1()
-                                .border_color(theme::with_alpha(theme::BORDER_CONTROL, 0.8))
+                                .border_color(theme::with_alpha(0xFFFFFF, 0.25))
                                 .font_family(theme::FONT_MONO)
                                 .text_size(px(10.0))
-                                .text_color(theme::color(theme::TEXT_LABEL))
+                                .text_color(theme::color(0xCCCCCC))
                                 .child(spec_label),
                         ),
                 )
@@ -1722,28 +1744,29 @@ fn render_fullscreen_player(
                         .h(px(30.0))
                         .px_3()
                         .rounded(px(6.0))
-                        .bg(theme::with_alpha(theme::BG_VIEWPORT, 0.84))
+                        .bg(theme::with_alpha(p.bg_viewport, 0.84))
                         .border_1()
-                        .border_color(theme::with_alpha(theme::BORDER_CONTROL, 0.9))
+                        .border_color(theme::with_alpha(0xFFFFFF, 0.3))
                         .flex()
                         .items_center()
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::color(theme::TEXT_PRIMARY))
-                        .hover(|s| s.border_color(theme::color(theme::ACCENT_BLUE_TEXT)))
+                        .text_color(gpui::white())
+                        .hover(move |s| s.border_color(theme::color(viewport_accent_text)))
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.set_player_fullscreen(false, window, cx);
                         }))
                         .child("✕ Exit Fullscreen"),
                 )
-                .when(!playing, |el| el.child(render_play_overlay(finished))),
+                .when(!playing, |el| el.child(render_play_overlay(finished, p))),
                 )
                 .child(render_media_switch_button(
                     "player-fs-switch-right",
                     "›",
                     right_clip_id,
                     true,
+                    p,
                     cx,
                 )),
         )
@@ -1753,9 +1776,9 @@ fn render_fullscreen_player(
                 .flex_none()
                 .h(px(56.0))
                 .px_5()
-                .bg(theme::color(theme::BG_SIDEBAR))
+                .bg(theme::color(p.bg_sidebar))
                 .border_t_1()
-                .border_color(theme::color(theme::BORDER_SHELL))
+                .border_color(theme::color(p.border_shell))
                 .flex()
                 .items_center()
                 .gap_3()
@@ -1767,12 +1790,12 @@ fn render_fullscreen_player(
                         .h(px(32.0))
                         .px_4()
                         .rounded(px(6.0))
-                        .bg(theme::color(theme::ACCENT_BLUE))
+                        .bg(theme::color(p.accent))
                         .flex()
                         .items_center()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(theme::color(p.on_accent))
                         .hover(|s| s.opacity(0.9))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(player_state) = this.player.as_mut() {
@@ -1789,6 +1812,7 @@ fn render_fullscreen_player(
                 .child(secondary_transport_btn(
                     "player-fs-step-back",
                     "-5s",
+                    p,
                     cx.listener(|this, _, _, cx| {
                         if let Some(player_state) = this.player.as_mut() {
                             if let Some(player) = player_state.player.as_ref() {
@@ -1803,6 +1827,7 @@ fn render_fullscreen_player(
                 .child(secondary_transport_btn(
                     "player-fs-step-fwd",
                     "+5s",
+                    p,
                     cx.listener(|this, _, _, cx| {
                         if let Some(player_state) = this.player.as_mut() {
                             if let Some(player) = player_state.player.as_ref() {
@@ -1822,7 +1847,7 @@ fn render_fullscreen_player(
                         .min_w(px(120.0))
                         .h(px(12.0))
                         .rounded_full()
-                        .bg(theme::color(theme::BG_CONTROL))
+                        .bg(theme::color(p.bg_control))
                         .cursor_pointer()
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1865,7 +1890,7 @@ fn render_fullscreen_player(
                                 .left_0()
                                 .w(relative(pos_ratio))
                                 .rounded_full()
-                                .bg(theme::color(theme::ACCENT_BLUE)),
+                                .bg(theme::color(p.accent)),
                         )
                         .child(
                             div()
@@ -1875,9 +1900,9 @@ fn render_fullscreen_player(
                                 .ml(px(-7.0))
                                 .size(px(14.0))
                                 .rounded_full()
-                                .bg(theme::color(theme::TEXT_PRIMARY))
+                                .bg(theme::color(sidebar_ink.primary))
                                 .border_2()
-                                .border_color(theme::color(theme::ACCENT_BLUE_TEXT)),
+                                .border_color(theme::color(sidebar_accent_text)),
                         ),
                 )
                 .child(
@@ -1885,7 +1910,7 @@ fn render_fullscreen_player(
                         .flex_none()
                         .font_family(theme::FONT_MONO)
                         .text_size(px(12.0))
-                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(theme::color(sidebar_ink.primary))
                         .child(timecode_label),
                 )
                 .child(
@@ -1902,15 +1927,15 @@ fn render_fullscreen_player(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .when(loop_playback, |el| {
-                            el.bg(theme::with_alpha(theme::ACCENT_BLUE, 0.2))
-                                .border_color(theme::color(theme::ACCENT_BLUE_TEXT))
-                                .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                            el.bg(theme::with_alpha(p.accent, 0.2))
+                                .border_color(theme::color(sidebar_accent_text))
+                                .text_color(theme::color(sidebar_accent_text))
                         })
                         .when(!loop_playback, |el| {
-                            el.bg(theme::color(theme::BG_CONTROL))
-                                .border_color(theme::color(theme::BORDER_CONTROL))
-                                .text_color(theme::color(theme::TEXT_LABEL))
-                                .hover(|s| s.bg(theme::color(theme::BG_CARD)))
+                            el.bg(theme::color(p.bg_control))
+                                .border_color(theme::color(p.border_control))
+                                .text_color(theme::color(control_ink.label))
+                                .hover(move |s| s.bg(theme::color(p.bg_card)))
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(player_state) = this.player.as_mut() {
@@ -1929,18 +1954,19 @@ fn render_fullscreen_player(
                         .h(px(30.0))
                         .px_3()
                         .rounded(px(6.0))
-                        .bg(theme::color(theme::BG_CONTROL))
+                        .bg(theme::color(p.bg_control))
                         .border_1()
-                        .border_color(theme::color(theme::BORDER_CONTROL))
+                        .border_color(theme::color(p.border_control))
                         .flex()
                         .items_center()
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::color(theme::TEXT_LABEL))
-                        .hover(|s| {
-                            s.bg(theme::color(theme::BG_CARD))
-                                .border_color(theme::color(theme::ACCENT_BLUE_TEXT))
-                                .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(theme::color(control_ink.label))
+                        .hover(move |s| {
+                            let hover_accent = p.accent_text_on(p.bg_card);
+                            s.bg(theme::color(p.bg_card))
+                                .border_color(theme::color(hover_accent))
+                                .text_color(theme::color(p.card_ink().primary))
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.set_player_fullscreen(false, window, cx);
@@ -1961,8 +1987,10 @@ fn render_viewport(
     finished: bool,
     position: f64,
     duration: f64,
+    p: theme::ThemePalette,
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
+    let viewport_accent_text = p.accent_text_on(p.bg_viewport);
     let has_frame = current_image.is_some();
     let thumb_path = (!has_frame)
         .then(|| {
@@ -1990,9 +2018,9 @@ fn render_viewport(
         .aspect_ratio(16.0 / 9.0)
         .rounded(px(8.0))
         .overflow_hidden()
-        .bg(theme::color(theme::BG_VIEWPORT))
+        .bg(theme::color(p.bg_viewport))
         .border_1()
-        .border_color(theme::color(theme::BORDER_DIV))
+        .border_color(theme::color(p.border_div))
         .on_click(cx.listener(|this, _, _, cx| {
             if let Some(player_state) = this.player.as_mut() {
                 if let Some(player) = player_state.player.as_ref() {
@@ -2024,7 +2052,7 @@ fn render_viewport(
                         .items_center()
                         .justify_center()
                         .text_size(px(12.0))
-                        .text_color(theme::color(theme::TEXT_MUTED))
+                        .text_color(theme::color(0x9D9D9D))
                         .child("Loading video frame..."),
                 )
             })
@@ -2034,7 +2062,7 @@ fn render_viewport(
                 div()
                     .absolute()
                     .inset_0()
-                    .bg(theme::with_alpha(theme::BG_VIEWPORT, 0.85))
+                    .bg(theme::with_alpha(p.bg_viewport, 0.85))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -2053,7 +2081,7 @@ fn render_viewport(
                             .max_w(px(520.0))
                             .text_center()
                             .text_size(px(11.0))
-                            .text_color(theme::color(theme::TEXT_SECONDARY))
+                            .text_color(theme::color(0xCCCCCC))
                             .child(err.to_string()),
                     ),
             )
@@ -2067,12 +2095,12 @@ fn render_viewport(
                 .px_2()
                 .py_1()
                 .rounded(px(4.0))
-                .bg(theme::with_alpha(theme::BG_VIEWPORT, 0.84))
+                .bg(theme::with_alpha(p.bg_viewport, 0.84))
                 .border_1()
-                .border_color(theme::with_alpha(theme::BORDER_CONTROL, 0.8))
+                .border_color(theme::with_alpha(0xFFFFFF, 0.25))
                 .font_family(theme::FONT_MONO)
                 .text_size(px(10.0))
-                .text_color(theme::color(theme::TEXT_LABEL))
+                .text_color(theme::color(0xCCCCCC))
                 .child(spec_label),
         )
         // Timecode HUD pill (top-right)
@@ -2084,16 +2112,16 @@ fn render_viewport(
                 .px_2()
                 .py_1()
                 .rounded(px(4.0))
-                .bg(theme::with_alpha(theme::BG_VIEWPORT, 0.84))
+                .bg(theme::with_alpha(p.bg_viewport, 0.84))
                 .border_1()
-                .border_color(theme::with_alpha(theme::BORDER_CONTROL, 0.8))
+                .border_color(theme::with_alpha(0xFFFFFF, 0.25))
                 .font_family(theme::FONT_MONO)
                 .text_size(px(11.0))
-                .text_color(theme::color(theme::TEXT_PRIMARY))
+                .text_color(gpui::white())
                 .child(timecode_label),
         )
         // Center play/replay overlay when paused or finished
-        .when(!playing, |el| el.child(render_play_overlay(finished)))
+        .when(!playing, |el| el.child(render_play_overlay(finished, p)))
         // Bottom-right fullscreen button
         .child(
             div()
@@ -2105,15 +2133,15 @@ fn render_viewport(
                 .h(px(28.0))
                 .px_2p5()
                 .rounded(px(4.0))
-                .bg(theme::with_alpha(theme::BG_VIEWPORT, 0.84))
+                .bg(theme::with_alpha(p.bg_viewport, 0.84))
                 .border_1()
-                .border_color(theme::with_alpha(theme::BORDER_CONTROL, 0.85))
+                .border_color(theme::with_alpha(0xFFFFFF, 0.3))
                 .flex()
                 .items_center()
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme::color(theme::TEXT_PRIMARY))
-                .hover(|s| s.border_color(theme::color(theme::ACCENT_BLUE_TEXT)))
+                .text_color(gpui::white())
+                .hover(move |s| s.border_color(theme::color(viewport_accent_text)))
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.toggle_player_fullscreen(window, cx);
@@ -2133,8 +2161,14 @@ fn render_playback_and_trim_card(
     trim_end: f64,
     loop_playback: bool,
     timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
+    p: theme::ThemePalette,
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
+    let card_ink = p.card_ink();
+    let control_ink = p.control_ink();
+    let sidebar_ink = p.sidebar_ink();
+    let card_accent_text = p.accent_text_on(p.bg_card);
+    let sidebar_accent_text = p.accent_text_on(p.bg_sidebar);
     let safe_dur = if duration.is_finite() && duration > 0.0 {
         duration
     } else {
@@ -2151,9 +2185,9 @@ fn render_playback_and_trim_card(
     div()
         .p_4()
         .rounded(px(8.0))
-        .bg(theme::color(theme::BG_CARD))
+        .bg(theme::color(p.bg_card))
         .border_1()
-        .border_color(theme::color(theme::BORDER_DIV))
+        .border_color(theme::color(p.border_div))
         .flex()
         .flex_col()
         .gap_3()
@@ -2171,13 +2205,13 @@ fn render_playback_and_trim_card(
                         .h(px(32.0))
                         .px_4()
                         .rounded(px(6.0))
-                        .bg(theme::color(theme::ACCENT_BLUE))
+                        .bg(theme::color(p.accent))
                         .flex()
                         .items_center()
                         .gap_1p5()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(theme::color(p.on_accent))
                         .hover(|s| s.opacity(0.9))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(player_state) = this.player.as_mut() {
@@ -2194,6 +2228,7 @@ fn render_playback_and_trim_card(
                 .child(secondary_transport_btn(
                     "player-step-back",
                     "-5s",
+                    p,
                     cx.listener(|this, _, _, cx| {
                         if let Some(player_state) = this.player.as_mut() {
                             if let Some(player) = player_state.player.as_ref() {
@@ -2208,6 +2243,7 @@ fn render_playback_and_trim_card(
                 .child(secondary_transport_btn(
                     "player-step-fwd",
                     "+5s",
+                    p,
                     cx.listener(|this, _, _, cx| {
                         if let Some(player_state) = this.player.as_mut() {
                             if let Some(player) = player_state.player.as_ref() {
@@ -2224,7 +2260,7 @@ fn render_playback_and_trim_card(
                         .pl_1()
                         .font_family(theme::FONT_MONO)
                         .text_size(px(12.0))
-                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(theme::color(card_ink.primary))
                         .child(format!(
                             "{} / {}",
                             format_timecode(position),
@@ -2237,12 +2273,12 @@ fn render_playback_and_trim_card(
                         .px_2()
                         .py_1()
                         .rounded(px(4.0))
-                        .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.14))
+                        .bg(theme::with_alpha(p.accent, 0.14))
                         .border_1()
-                        .border_color(theme::with_alpha(theme::ACCENT_BLUE_TEXT, 0.45))
+                        .border_color(theme::with_alpha(card_accent_text, 0.45))
                         .font_family(theme::FONT_MONO)
                         .text_size(px(11.0))
-                        .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                        .text_color(theme::color(card_accent_text))
                         .child(format!(
                             "TRIM {} – {} ({:.1}s)",
                             format_timecode(trim_start),
@@ -2263,15 +2299,15 @@ fn render_playback_and_trim_card(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .when(loop_playback, |el| {
-                            el.bg(theme::with_alpha(theme::ACCENT_BLUE, 0.2))
-                                .border_color(theme::color(theme::ACCENT_BLUE_TEXT))
-                                .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                            el.bg(theme::with_alpha(p.accent, 0.2))
+                                .border_color(theme::color(card_accent_text))
+                                .text_color(theme::color(card_accent_text))
                         })
                         .when(!loop_playback, |el| {
-                            el.bg(theme::color(theme::BG_CONTROL))
-                                .border_color(theme::color(theme::BORDER_CONTROL))
-                                .text_color(theme::color(theme::TEXT_LABEL))
-                                .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+                            el.bg(theme::color(p.bg_control))
+                                .border_color(theme::color(p.border_control))
+                                .text_color(theme::color(control_ink.label))
+                                .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(player_state) = this.player.as_mut() {
@@ -2289,18 +2325,18 @@ fn render_playback_and_trim_card(
                         .h(px(30.0))
                         .px_2p5()
                         .rounded(px(6.0))
-                        .bg(theme::color(theme::BG_CONTROL))
+                        .bg(theme::color(p.bg_control))
                         .border_1()
-                        .border_color(theme::color(theme::BORDER_CONTROL))
+                        .border_color(theme::color(p.border_control))
                         .flex()
                         .items_center()
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::color(theme::TEXT_LABEL))
-                        .hover(|s| {
-                            s.bg(theme::color(theme::BG_SIDEBAR))
-                                .border_color(theme::color(theme::ACCENT_BLUE_TEXT))
-                                .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(theme::color(control_ink.label))
+                        .hover(move |s| {
+                            s.bg(theme::color(p.bg_sidebar))
+                                .border_color(theme::color(sidebar_accent_text))
+                                .text_color(theme::color(sidebar_ink.primary))
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_player_fullscreen(window, cx);
@@ -2316,9 +2352,9 @@ fn render_playback_and_trim_card(
                 .w_full()
                 .h(px(40.0))
                 .rounded(px(6.0))
-                .bg(theme::color(theme::BG_SIDEBAR))
+                .bg(theme::color(p.bg_sidebar))
                 .border_1()
-                .border_color(theme::color(theme::BORDER_DIV))
+                .border_color(theme::color(p.border_div))
                 .overflow_hidden()
                 .cursor_pointer()
                 .on_mouse_down(
@@ -2361,7 +2397,7 @@ fn render_playback_and_trim_card(
                         .bottom_0()
                         .left_0()
                         .w(relative(start_ratio))
-                        .bg(theme::with_alpha(theme::BG_VIEWPORT, 0.7)),
+                        .bg(theme::with_alpha(p.bg_viewport, 0.7)),
                 )
                 // Dimmed excluded right region
                 .child(
@@ -2371,7 +2407,7 @@ fn render_playback_and_trim_card(
                         .bottom_0()
                         .left(relative(end_ratio))
                         .right_0()
-                        .bg(theme::with_alpha(theme::BG_VIEWPORT, 0.7)),
+                        .bg(theme::with_alpha(p.bg_viewport, 0.7)),
                 )
                 // Selected trim region highlight
                 .child(
@@ -2381,10 +2417,10 @@ fn render_playback_and_trim_card(
                         .bottom_0()
                         .left(relative(start_ratio))
                         .w(relative((end_ratio - start_ratio).max(0.0)))
-                        .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.24))
+                        .bg(theme::with_alpha(p.accent, 0.24))
                         .border_t_2()
                         .border_b_2()
-                        .border_color(theme::color(theme::ACCENT_BLUE_TEXT)),
+                        .border_color(theme::color(sidebar_accent_text)),
                 )
                 // Playhead line
                 .child(
@@ -2395,7 +2431,7 @@ fn render_playback_and_trim_card(
                         .left(relative(pos_ratio))
                         .w(px(2.0))
                         .ml(px(-1.0))
-                        .bg(theme::color(theme::TEXT_PRIMARY)),
+                        .bg(theme::color(sidebar_ink.primary)),
                 )
                 // Interactive left start trim handle
                 .child(
@@ -2407,9 +2443,9 @@ fn render_playback_and_trim_card(
                         .bottom_0()
                         .left(relative(start_ratio))
                         .w(px(12.0))
-                        .bg(theme::color(theme::ACCENT_BLUE))
+                        .bg(theme::color(p.accent))
                         .border_r_1()
-                        .border_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                        .border_color(theme::color(sidebar_accent_text))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -2428,7 +2464,7 @@ fn render_playback_and_trim_card(
                                 .w(px(2.0))
                                 .h(px(16.0))
                                 .rounded_full()
-                                .bg(theme::color(theme::TEXT_PRIMARY)),
+                                .bg(theme::color(p.on_accent)),
                         ),
                 )
                 // Interactive right end trim handle
@@ -2442,9 +2478,9 @@ fn render_playback_and_trim_card(
                         .left(relative(end_ratio))
                         .ml(px(-12.0))
                         .w(px(12.0))
-                        .bg(theme::color(theme::ACCENT_BLUE))
+                        .bg(theme::color(p.accent))
                         .border_l_1()
-                        .border_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                        .border_color(theme::color(sidebar_accent_text))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -2463,7 +2499,7 @@ fn render_playback_and_trim_card(
                                 .w(px(2.0))
                                 .h(px(16.0))
                                 .rounded_full()
-                                .bg(theme::color(theme::TEXT_PRIMARY)),
+                                .bg(theme::color(p.on_accent)),
                         ),
                 ),
         )
@@ -2475,7 +2511,7 @@ fn render_playback_and_trim_card(
                 .justify_between()
                 .font_family(theme::FONT_MONO)
                 .text_size(px(10.0))
-                .text_color(theme::color(theme::TEXT_MUTED))
+                .text_color(theme::color(card_ink.muted))
                 .child("00:00.0")
                 .child(format_timecode(duration * 0.5))
                 .child(format_timecode(duration)),
@@ -2486,23 +2522,25 @@ fn render_playback_and_trim_card(
 fn secondary_transport_btn(
     id: &'static str,
     label: &'static str,
+    p: theme::ThemePalette,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    let control_ink = p.control_ink();
     div()
         .id(id)
         .cursor_pointer()
         .h(px(32.0))
         .px_2p5()
         .rounded(px(6.0))
-        .bg(theme::color(theme::BG_CONTROL))
+        .bg(theme::color(p.bg_control))
         .border_1()
-        .border_color(theme::color(theme::BORDER_CONTROL))
+        .border_color(theme::color(p.border_control))
         .flex()
         .items_center()
         .font_family(theme::FONT_MONO)
         .text_size(px(11.0))
-        .text_color(theme::color(theme::TEXT_LABEL))
-        .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+        .text_color(theme::color(control_ink.label))
+        .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
         .on_click(on_click)
         .child(label)
         .into_any_element()
@@ -2517,16 +2555,19 @@ fn render_audio_mixer_card(
     track2_muted: bool,
     track1_bounds: Rc<Cell<Bounds<Pixels>>>,
     track2_bounds: Rc<Cell<Bounds<Pixels>>>,
+    p: theme::ThemePalette,
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
+    let card_ink = p.card_ink();
+    let card_accent_text = p.accent_text_on(p.bg_card);
     let track2_enabled = audio_track_count >= 2;
 
     div()
         .p_4()
         .rounded(px(8.0))
-        .bg(theme::color(theme::BG_CARD))
+        .bg(theme::color(p.bg_card))
         .border_1()
-        .border_color(theme::color(theme::BORDER_DIV))
+        .border_color(theme::color(p.border_div))
         .flex()
         .flex_col()
         .gap_3()
@@ -2544,7 +2585,7 @@ fn render_audio_mixer_card(
                             div()
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::color(theme::TEXT_MUTED))
+                                .text_color(theme::color(card_ink.muted))
                                 .child("AUDIO MIXER"),
                         )
                         .child(
@@ -2552,12 +2593,12 @@ fn render_audio_mixer_card(
                                 .px_1p5()
                                 .py_0p5()
                                 .rounded(px(4.0))
-                                .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.14))
+                                .bg(theme::with_alpha(p.accent, 0.14))
                                 .border_1()
-                                .border_color(theme::with_alpha(theme::ACCENT_BLUE_TEXT, 0.4))
+                                .border_color(theme::with_alpha(card_accent_text, 0.4))
                                 .font_family(theme::FONT_MONO)
                                 .text_size(px(10.0))
-                                .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                                .text_color(theme::color(card_accent_text))
                                 .child("PIPEWIRE"),
                         ),
                 )
@@ -2565,7 +2606,7 @@ fn render_audio_mixer_card(
                     el.child(
                         div()
                             .text_size(px(11.0))
-                            .text_color(theme::color(theme::TEXT_MUTED))
+                            .text_color(theme::color(card_ink.muted))
                             .child("Single-track clip · Track 2 disabled"),
                     )
                 }),
@@ -2578,6 +2619,7 @@ fn render_audio_mixer_card(
             audio_track_count >= 1,
             track1_bounds,
             ActiveDrag::Track1Volume,
+            p,
             cx,
         ))
         .child(render_mixer_row(
@@ -2588,6 +2630,7 @@ fn render_audio_mixer_card(
             track2_enabled,
             track2_bounds,
             ActiveDrag::Track2Volume,
+            p,
             cx,
         ))
         .into_any_element()
@@ -2602,8 +2645,13 @@ fn render_mixer_row(
     enabled: bool,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     drag_kind: ActiveDrag,
+    p: theme::ThemePalette,
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
+    let card_ink = p.card_ink();
+    let control_ink = p.control_ink();
+    let sidebar_ink = p.sidebar_ink();
+    let card_accent_text = p.accent_text_on(p.bg_card);
     let ratio = (clamp_volume(volume) / MAX_VOLUME).clamp(0.0, 1.0);
     let pct = (clamp_volume(volume) * 100.0).round() as u32;
     let bounds_for_canvas = Rc::clone(&slider_bounds);
@@ -2634,10 +2682,10 @@ fn render_mixer_row(
                         .child("Muted")
                 })
                 .when(!muted || !enabled, |el| {
-                    el.bg(theme::color(theme::BG_CONTROL))
-                        .border_color(theme::color(theme::BORDER_CONTROL))
-                        .text_color(theme::color(theme::TEXT_LABEL))
-                        .when(enabled, |el| el.hover(|s| s.bg(theme::color(theme::BG_SIDEBAR))))
+                    el.bg(theme::color(p.bg_control))
+                        .border_color(theme::color(p.border_control))
+                        .text_color(theme::color(control_ink.label))
+                        .when(enabled, |el| el.hover(move |s| s.bg(theme::color(p.bg_sidebar))))
                         .child(if enabled { "Mute" } else { "Off" })
                 })
                 .when(enabled, |el| {
@@ -2667,7 +2715,7 @@ fn render_mixer_row(
                 .w(px(172.0))
                 .flex_none()
                 .text_size(px(12.0))
-                .text_color(theme::color(theme::TEXT_LABEL))
+                .text_color(theme::color(card_ink.label))
                 .child(label),
         )
         .child(
@@ -2717,18 +2765,18 @@ fn render_mixer_row(
                         .w_full()
                         .h(px(6.0))
                         .rounded_full()
-                        .bg(theme::color(theme::BG_SIDEBAR))
+                        .bg(theme::color(p.bg_sidebar))
                         .border_1()
-                        .border_color(theme::color(theme::BORDER_DIV))
+                        .border_color(theme::color(p.border_div))
                         .child(
                             div()
                                 .h_full()
                                 .rounded_full()
                                 .w(relative(ratio))
                                 .bg(if muted || !enabled {
-                                    theme::with_alpha(theme::ACCENT_BLUE, 0.35)
+                                    theme::with_alpha(p.accent, 0.35)
                                 } else {
-                                    theme::color(theme::ACCENT_BLUE)
+                                    theme::color(p.accent)
                                 }),
                         )
                         // Unity gain (100%) tick
@@ -2739,10 +2787,10 @@ fn render_mixer_row(
                                 .bottom(px(-2.0))
                                 .left(relative(1.0 / MAX_VOLUME))
                                 .w(px(1.0))
-                                .bg(theme::with_alpha(theme::TEXT_MUTED, 0.65)),
+                                .bg(theme::with_alpha(sidebar_ink.muted, 0.65)),
                         ),
                 )
-                // Slider thumb (#3794FF stroke / #0078D4 fill)
+                // Slider thumb
                 .child(
                     div()
                         .absolute()
@@ -2751,15 +2799,15 @@ fn render_mixer_row(
                         .size(px(14.0))
                         .rounded_full()
                         .bg(if muted || !enabled {
-                            theme::color(theme::BG_CONTROL)
+                            theme::color(p.bg_control)
                         } else {
-                            theme::color(theme::ACCENT_BLUE)
+                            theme::color(p.accent)
                         })
                         .border_2()
                         .border_color(if muted || !enabled {
-                            theme::color(theme::BORDER_CONTROL)
+                            theme::color(p.border_control)
                         } else {
-                            theme::color(theme::ACCENT_BLUE_TEXT)
+                            theme::color(card_accent_text)
                         }),
                 ),
         )
@@ -2771,9 +2819,9 @@ fn render_mixer_row(
                 .font_family(theme::FONT_MONO)
                 .text_size(px(11.0))
                 .text_color(if muted || !enabled {
-                    theme::color(theme::TEXT_MUTED)
+                    theme::color(card_ink.muted)
                 } else {
-                    theme::color(theme::ACCENT_BLUE_TEXT)
+                    theme::color(card_accent_text)
                 })
                 .child(if enabled {
                     format!("{pct}%")
@@ -2800,8 +2848,13 @@ fn render_inspector(
     duration: f64,
     trim_start: f64,
     trim_end: f64,
+    p: theme::ThemePalette,
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
+    let sidebar_ink = p.sidebar_ink();
+    let card_ink = p.card_ink();
+    let control_ink = p.control_ink();
+    let card_accent_text = p.accent_text_on(p.bg_card);
     let clip_id = clip.id;
     let is_saved = clip.is_saved;
     let size_delta = format_size_delta(clip.size_bytes, clip.original_size_bytes);
@@ -2809,10 +2862,10 @@ fn render_inspector(
 
     let compression_badge = match clip.compression_status {
         CompressionStatus::Done => ("Compressed", theme::SUCCESS_GREEN),
-        CompressionStatus::Queued => ("Queued", theme::ACCENT_BLUE_TEXT),
-        CompressionStatus::Compressing => ("Compressing", theme::ACCENT_BLUE_TEXT),
+        CompressionStatus::Queued => ("Queued", card_accent_text),
+        CompressionStatus::Compressing => ("Compressing", card_accent_text),
         CompressionStatus::Failed => ("Failed", theme::DANGER_RED),
-        CompressionStatus::None => ("Original", theme::TEXT_SECONDARY),
+        CompressionStatus::None => ("Original", card_ink.secondary),
     };
 
     div()
@@ -2835,7 +2888,7 @@ fn render_inspector(
                         div()
                             .text_size(px(13.0))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(theme::color(theme::SAVED_GOLD_TEXT))
+                            .text_color(theme::color(sidebar_ink.saved_text))
                             .child("★ Saved Clip"),
                     ),
             )
@@ -2845,9 +2898,9 @@ fn render_inspector(
             div()
                 .p_3p5()
                 .rounded(px(8.0))
-                .bg(theme::color(theme::BG_CARD))
+                .bg(theme::color(p.bg_card))
                 .border_1()
-                .border_color(theme::color(theme::BORDER_DIV))
+                .border_color(theme::color(p.border_div))
                 .flex()
                 .flex_col()
                 .gap_3()
@@ -2860,6 +2913,7 @@ fn render_inspector(
                     focused_field == Some(EditorField::Title) && field_selected_all,
                     false,
                     EditorField::Title,
+                    p,
                     cx,
                 ))
                 .child(render_text_field(
@@ -2871,6 +2925,7 @@ fn render_inspector(
                     focused_field == Some(EditorField::GameName) && field_selected_all,
                     false,
                     EditorField::GameName,
+                    p,
                     cx,
                 ))
                 .child(render_text_field(
@@ -2882,6 +2937,7 @@ fn render_inspector(
                     focused_field == Some(EditorField::Description) && field_selected_all,
                     true,
                     EditorField::Description,
+                    p,
                     cx,
                 ))
                 .child(
@@ -2894,11 +2950,11 @@ fn render_inspector(
                             div()
                                 .text_size(px(11.0))
                                 .text_color(if metadata_dirty {
-                                    theme::color(theme::ACCENT_BLUE_TEXT)
+                                    theme::color(card_accent_text)
                                 } else if metadata_saved_notice {
                                     theme::color(theme::SUCCESS_GREEN)
                                 } else {
-                                    theme::color(theme::TEXT_MUTED)
+                                    theme::color(card_ink.muted)
                                 })
                                 .child(if metadata_dirty {
                                     "Unsaved edits"
@@ -2920,8 +2976,8 @@ fn render_inspector(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .when(metadata_dirty, |el| {
                                     el.cursor_pointer()
-                                        .bg(theme::color(theme::ACCENT_BLUE))
-                                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                                        .bg(theme::color(p.accent))
+                                        .text_color(theme::color(p.on_accent))
                                         .hover(|s| s.opacity(0.9))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.save_player_metadata(cx);
@@ -2929,10 +2985,10 @@ fn render_inspector(
                                         }))
                                 })
                                 .when(!metadata_dirty, |el| {
-                                    el.bg(theme::color(theme::BG_CONTROL))
+                                    el.bg(theme::color(p.bg_control))
                                         .border_1()
-                                        .border_color(theme::color(theme::BORDER_CONTROL))
-                                        .text_color(theme::color(theme::TEXT_MUTED))
+                                        .border_color(theme::color(p.border_control))
+                                        .text_color(theme::color(control_ink.muted))
                                 })
                                 .child("Save Details"),
                         ),
@@ -2943,9 +2999,9 @@ fn render_inspector(
             div()
                 .p_3p5()
                 .rounded(px(8.0))
-                .bg(theme::color(theme::BG_CARD))
+                .bg(theme::color(p.bg_card))
                 .border_1()
-                .border_color(theme::color(theme::BORDER_DIV))
+                .border_color(theme::color(p.border_div))
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -2954,7 +3010,7 @@ fn render_inspector(
                         .pb_1()
                         .text_size(px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::color(theme::TEXT_MUTED))
+                        .text_color(theme::color(card_ink.muted))
                         .child("CLIP DETAILS"),
                 )
                 .child(
@@ -2966,7 +3022,7 @@ fn render_inspector(
                         .child(
                             div()
                                 .text_size(px(12.0))
-                                .text_color(theme::color(theme::TEXT_SECONDARY))
+                                .text_color(theme::color(card_ink.secondary))
                                 .child("File Size"),
                         )
                         .child(
@@ -2978,7 +3034,7 @@ fn render_inspector(
                                     div()
                                         .font_family(theme::FONT_MONO)
                                         .text_size(px(11.0))
-                                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                                        .text_color(theme::color(card_ink.primary))
                                         .child(format_bytes(clip.size_bytes)),
                                 )
                                 .when_some(size_delta, |el, delta| {
@@ -3001,6 +3057,7 @@ fn render_inspector(
                         clip.height,
                         clip.fps.max(0.0)
                     ),
+                    card_ink,
                 ))
                 .child(detail_row(
                     "Audio Tracks",
@@ -3011,8 +3068,13 @@ fn render_inspector(
                     } else {
                         "No audio".to_string()
                     },
+                    card_ink,
                 ))
-                .child(detail_row("Captured", format_unix_timestamp(clip.created_at)))
+                .child(detail_row(
+                    "Captured",
+                    format_unix_timestamp(clip.created_at),
+                    card_ink,
+                ))
                 .child(
                     div()
                         .flex()
@@ -3022,7 +3084,7 @@ fn render_inspector(
                         .child(
                             div()
                                 .text_size(px(12.0))
-                                .text_color(theme::color(theme::TEXT_SECONDARY))
+                                .text_color(theme::color(card_ink.secondary))
                                 .child("Compression"),
                         )
                         .child(
@@ -3061,14 +3123,14 @@ fn render_inspector(
             div()
                 .p_3p5()
                 .rounded(px(8.0))
-                .bg(theme::color(theme::BG_CARD))
+                .bg(theme::color(p.bg_card))
                 .border_1()
-                .border_color(theme::color(theme::BORDER_DIV))
+                .border_color(theme::color(p.border_div))
                 .flex()
                 .flex_col()
                 .gap_2()
                 .when_some(export_status, |el, banner| {
-                    let (bg_accent, text_accent, label) = status_banner_style(banner.kind);
+                    let (bg_accent, _text_accent, label) = status_banner_style(banner.kind);
                     el.child(
                         div()
                             .p_2p5()
@@ -3086,7 +3148,7 @@ fn render_inspector(
                                     .text_color(theme::color(if banner.kind == BannerKind::Error {
                                         theme::DANGER_RED
                                     } else {
-                                        text_accent
+                                        card_accent_text
                                     }))
                                     .child(format!("{label}: {}", banner.message)),
                             )
@@ -3095,8 +3157,8 @@ fn render_inspector(
                                     .id("player-dismiss-export-status")
                                     .cursor_pointer()
                                     .text_size(px(11.0))
-                                    .text_color(theme::color(theme::TEXT_MUTED))
-                                    .hover(|s| s.text_color(theme::color(theme::TEXT_PRIMARY)))
+                                    .text_color(theme::color(card_ink.muted))
+                                    .hover(move |s| s.text_color(theme::color(card_ink.primary)))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(p) = this.player.as_mut() {
                                             p.export_status = None;
@@ -3173,20 +3235,20 @@ fn render_inspector(
                                 .when(is_saved, |el| {
                                     el.bg(theme::with_alpha(theme::SAVED_GOLD, 0.14))
                                         .border_color(theme::with_alpha(theme::SAVED_GOLD, 0.65))
-                                        .text_color(theme::color(theme::SAVED_GOLD_TEXT))
+                                        .text_color(theme::color(card_ink.saved_text))
                                         .hover(|s| s.bg(theme::with_alpha(theme::SAVED_GOLD, 0.22)))
                                 })
                                 .when(!is_saved, |el| {
-                                    el.bg(theme::color(theme::BG_CONTROL))
-                                        .border_color(theme::color(theme::BORDER_CONTROL))
-                                        .text_color(theme::color(theme::TEXT_PRIMARY))
-                                        .hover(|s| {
+                                    el.bg(theme::color(p.bg_control))
+                                        .border_color(theme::color(p.border_control))
+                                        .text_color(theme::color(control_ink.primary))
+                                        .hover(move |s| {
                                             s.bg(theme::with_alpha(theme::SAVED_GOLD, 0.14))
                                                 .border_color(theme::with_alpha(
                                                     theme::SAVED_GOLD,
                                                     0.65,
                                                 ))
-                                                .text_color(theme::color(theme::SAVED_GOLD_TEXT))
+                                                .text_color(theme::color(card_ink.saved_text))
                                         })
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -3202,22 +3264,22 @@ fn render_inspector(
                         .h(px(32.0))
                         .px_3()
                         .rounded(px(6.0))
-                        .bg(theme::color(theme::BG_CONTROL))
+                        .bg(theme::color(p.bg_control))
                         .border_1()
-                        .border_color(theme::color(theme::BORDER_CONTROL))
+                        .border_color(theme::color(p.border_control))
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if can_trim {
-                            theme::color(theme::TEXT_LABEL)
+                            theme::color(control_ink.label)
                         } else {
-                            theme::color(theme::TEXT_MUTED)
+                            theme::color(control_ink.muted)
                         })
                         .when(can_trim, |el| {
                             el.cursor_pointer()
-                                .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+                                .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let (start, end) = match this.player.as_mut() {
                                         Some(p) => {
@@ -3252,16 +3314,16 @@ fn render_inspector(
                         .h(px(32.0))
                         .px_3()
                         .rounded(px(6.0))
-                        .bg(theme::color(theme::BG_CONTROL))
+                        .bg(theme::color(p.bg_control))
                         .border_1()
-                        .border_color(theme::color(theme::BORDER_CONTROL))
+                        .border_color(theme::color(p.border_control))
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::color(theme::TEXT_LABEL))
-                        .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+                        .text_color(theme::color(control_ink.label))
+                        .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let Some(path) = this
                                 .player
@@ -3304,16 +3366,16 @@ fn render_inspector(
                         .h(px(32.0))
                         .px_3()
                         .rounded(px(6.0))
-                        .bg(theme::color(theme::BG_CONTROL))
+                        .bg(theme::color(p.bg_control))
                         .border_1()
-                        .border_color(theme::color(theme::BORDER_CONTROL))
+                        .border_color(theme::color(p.border_control))
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::color(theme::TEXT_LABEL))
-                        .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+                        .text_color(theme::color(control_ink.label))
+                        .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(p) = this.player.as_mut() {
                                 p.pending_action = Some(PendingAction::Recompress);
@@ -3368,7 +3430,7 @@ fn render_inspector(
                             .child(
                                 div()
                                     .text_size(px(11.0))
-                                    .text_color(theme::color(theme::TEXT_PRIMARY))
+                                    .text_color(theme::color(card_ink.primary))
                                     .child("Delete this clip permanently from disk and library?"),
                             )
                             .child(
@@ -3383,14 +3445,14 @@ fn render_inspector(
                                             .flex_1()
                                             .h(px(28.0))
                                             .rounded(px(5.0))
-                                            .bg(theme::color(theme::BG_CONTROL))
+                                            .bg(theme::color(p.bg_control))
                                             .border_1()
-                                            .border_color(theme::color(theme::BORDER_CONTROL))
+                                            .border_color(theme::color(p.border_control))
                                             .flex()
                                             .items_center()
                                             .justify_center()
                                             .text_size(px(11.0))
-                                            .text_color(theme::color(theme::TEXT_LABEL))
+                                            .text_color(theme::color(control_ink.label))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 if let Some(p) = this.player.as_mut() {
                                                     p.delete_confirm_open = false;
@@ -3412,7 +3474,7 @@ fn render_inspector(
                                             .justify_center()
                                             .text_size(px(11.0))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .text_color(gpui::white())
                                             .hover(|s| s.opacity(0.9))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 if let Some(p) = this.player.as_mut() {
@@ -3443,8 +3505,12 @@ fn render_text_field(
     selected_all: bool,
     multiline: bool,
     field: EditorField,
+    p: theme::ThemePalette,
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
+    let card_ink = p.card_ink();
+    let sidebar_ink = p.sidebar_ink();
+    let sidebar_accent_text = p.accent_text_on(p.bg_sidebar);
     let show_selection = focused && selected_all && !value.is_empty();
     div()
         .w_full()
@@ -3456,7 +3522,7 @@ fn render_text_field(
             div()
                 .text_size(px(10.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::color(theme::TEXT_MUTED))
+                .text_color(theme::color(card_ink.muted))
                 .child(label),
         )
         .child(
@@ -3470,19 +3536,19 @@ fn render_text_field(
                 .when(!multiline, |el| el.h(px(32.0)).items_center())
                 .px_2p5()
                 .rounded(px(6.0))
-                .bg(theme::color(theme::BG_SIDEBAR))
+                .bg(theme::color(p.bg_sidebar))
                 .border_1()
                 .border_color(if focused {
-                    theme::color(theme::ACCENT_BLUE_TEXT)
+                    theme::color(sidebar_accent_text)
                 } else {
-                    theme::color(theme::BORDER_CONTROL)
+                    theme::color(p.border_control)
                 })
                 .flex()
                 .text_size(px(12.0))
                 .text_color(if value.is_empty() {
-                    theme::color(theme::TEXT_MUTED)
+                    theme::color(sidebar_ink.muted)
                 } else {
-                    theme::color(theme::TEXT_PRIMARY)
+                    theme::color(sidebar_ink.primary)
                 })
                 .on_mouse_down(
                     MouseButton::Left,
@@ -3504,8 +3570,8 @@ fn render_text_field(
                             .overflow_hidden()
                             .px_1()
                             .rounded(px(3.0))
-                            .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.45))
-                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                            .bg(theme::with_alpha(p.accent, 0.45))
+                            .text_color(theme::color(sidebar_ink.primary))
                             .when(!multiline, |el| el.text_ellipsis())
                             .child(value.to_string()),
                     )
@@ -3534,7 +3600,7 @@ fn render_text_field(
         .into_any_element()
 }
 
-fn detail_row(label: &'static str, value: String) -> AnyElement {
+fn detail_row(label: &'static str, value: String, card_ink: theme::SurfaceInk) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -3543,14 +3609,14 @@ fn detail_row(label: &'static str, value: String) -> AnyElement {
         .child(
             div()
                 .text_size(px(12.0))
-                .text_color(theme::color(theme::TEXT_SECONDARY))
+                .text_color(theme::color(card_ink.secondary))
                 .child(label),
         )
         .child(
             div()
                 .font_family(theme::FONT_MONO)
                 .text_size(px(11.0))
-                .text_color(theme::color(theme::TEXT_PRIMARY))
+                .text_color(theme::color(card_ink.primary))
                 .child(value),
         )
         .into_any_element()

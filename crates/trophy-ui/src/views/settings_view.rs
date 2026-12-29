@@ -802,6 +802,8 @@ pub fn render_settings(
     _window: &mut Window,
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
+    let p = theme::active();
+    let canvas_ink = p.canvas_ink();
     let status_banner_is_error = app
         .status_banner
         .as_ref()
@@ -837,7 +839,7 @@ pub fn render_settings(
         .min_w_0()
         .flex()
         .flex_col()
-        .bg(theme::color(theme::BG_CANVAS))
+        .bg(theme::color(p.bg_canvas))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
@@ -883,8 +885,8 @@ pub fn render_settings(
                 .h(px(56.0))
                 .px_6()
                 .border_b_1()
-                .border_color(theme::color(theme::BORDER_SHELL))
-                .bg(theme::color(theme::BG_CANVAS))
+                .border_color(theme::color(p.border_shell))
+                .bg(theme::color(p.bg_canvas))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -898,13 +900,13 @@ pub fn render_settings(
                             div()
                                 .text_lg()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::color(theme::TEXT_PRIMARY))
+                                .text_color(theme::color(canvas_ink.primary))
                                 .child("Settings"),
                         )
                         .child(
                             div()
                                 .text_size(px(12.0))
-                                .text_color(theme::color(theme::TEXT_SECONDARY))
+                                .text_color(theme::color(canvas_ink.secondary))
                                 .child("Applied immediately to daemon & Hyprland"),
                         ),
                 )
@@ -971,6 +973,7 @@ pub fn render_settings(
 }
 
 fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
+    let p = theme::active();
     let replay_len = app.settings.replay_length_secs;
     let resolution = app.settings.resolution;
     let resolution_label = RESOLUTION_OPTIONS
@@ -1058,9 +1061,9 @@ fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyEle
                                         .min_w(px(180.0))
                                         .py_1()
                                         .rounded(px(6.0))
-                                        .bg(theme::color(theme::BG_CARD))
+                                        .bg(theme::color(p.bg_card))
                                         .border_1()
-                                        .border_color(theme::color(theme::BORDER_CONTROL))
+                                        .border_color(theme::color(p.border_control))
                                         .shadow_lg()
                                         .flex()
                                         .flex_col()
@@ -1113,9 +1116,9 @@ fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyEle
                                     .min_w(px(120.0))
                                     .py_1()
                                     .rounded(px(6.0))
-                                    .bg(theme::color(theme::BG_CARD))
+                                    .bg(theme::color(p.bg_card))
                                     .border_1()
-                                    .border_color(theme::color(theme::BORDER_CONTROL))
+                                    .border_color(theme::color(p.border_control))
                                     .shadow_lg()
                                     .flex()
                                     .flex_col()
@@ -1167,9 +1170,9 @@ fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyEle
                         .min_w(px(280.0))
                         .py_1()
                         .rounded(px(6.0))
-                        .bg(theme::color(theme::BG_CARD))
+                        .bg(theme::color(p.bg_card))
                         .border_1()
-                        .border_color(theme::color(theme::BORDER_CONTROL))
+                        .border_color(theme::color(p.border_control))
                         .shadow_lg()
                         .flex()
                         .flex_col()
@@ -1218,9 +1221,9 @@ fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyEle
                         .min_w(px(280.0))
                         .py_1()
                         .rounded(px(6.0))
-                        .bg(theme::color(theme::BG_CARD))
+                        .bg(theme::color(p.bg_card))
                         .border_1()
-                        .border_color(theme::color(theme::BORDER_CONTROL))
+                        .border_color(theme::color(p.border_control))
                         .shadow_lg()
                         .flex()
                         .flex_col()
@@ -1268,6 +1271,9 @@ fn build_encoder_dropdown_rows(
     is_discord_export: bool,
     cx: &mut Context<TrophyApp>,
 ) -> Vec<AnyElement> {
+    let p = theme::active();
+    let card_ink = p.card_ink();
+    let card_accent_text = p.accent_text_on(p.bg_card);
     ALL_ENCODERS
         .iter()
         .map(|&enc| {
@@ -1287,12 +1293,12 @@ fn build_encoder_dropdown_rows(
                     .justify_between()
                     .gap_2()
                     .when(selected, |el| {
-                        el.bg(theme::with_alpha(theme::ACCENT_BLUE, 0.18))
-                            .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                        el.bg(theme::with_alpha(p.accent, 0.18))
+                            .text_color(theme::color(card_accent_text))
                     })
                     .when(!selected, |el| {
-                        el.text_color(theme::color(theme::TEXT_LABEL))
-                            .hover(|s| s.bg(theme::color(theme::BG_CONTROL)))
+                        el.text_color(theme::color(card_ink.label))
+                            .hover(move |s| s.bg(theme::color(p.bg_control)))
                     })
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1327,7 +1333,7 @@ fn build_encoder_dropdown_rows(
                         el.child(
                             div()
                                 .text_size(px(11.0))
-                                .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                                .text_color(theme::color(card_accent_text))
                                 .child("✓"),
                         )
                     })
@@ -1342,7 +1348,7 @@ fn build_encoder_dropdown_rows(
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .bg(theme::with_alpha(theme::BG_SIDEBAR, 0.45))
+                    .bg(theme::with_alpha(p.bg_sidebar, 0.45))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -1355,7 +1361,7 @@ fn build_encoder_dropdown_rows(
                             .child(
                                 div()
                                     .text_size(px(12.0))
-                                    .text_color(theme::color(theme::TEXT_MUTED))
+                                    .text_color(theme::color(card_ink.muted))
                                     .child(encoder_display_name(enc)),
                             )
                             .child(
@@ -1363,17 +1369,17 @@ fn build_encoder_dropdown_rows(
                                     .px_1p5()
                                     .py_0p5()
                                     .rounded(px(4.0))
-                                    .bg(theme::color(theme::BG_CONTROL))
+                                    .bg(theme::color(p.bg_control))
                                     .font_family(theme::FONT_MONO)
                                     .text_size(px(9.0))
-                                    .text_color(theme::color(theme::TEXT_MUTED))
+                                    .text_color(theme::color(p.control_ink().muted))
                                     .child("UNAVAILABLE"),
                             ),
                     )
                     .child(
                         div()
                             .text_size(px(10.0))
-                            .text_color(theme::color(theme::TEXT_MUTED))
+                            .text_color(theme::color(card_ink.muted))
                             .child(reason_text.to_string()),
                     )
                     .into_any_element()
@@ -1383,6 +1389,9 @@ fn build_encoder_dropdown_rows(
 }
 
 fn render_keybinds_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
+    let p = theme::active();
+    let card_ink = p.card_ink();
+    let card_accent_text = p.accent_text_on(p.bg_card);
     let capturing = app.settings_state.capturing_keybind;
     let save_kb = app.settings.save_clip_keybind.as_str();
     let toggle_kb = app.settings.toggle_replay_keybind.as_str();
@@ -1396,11 +1405,11 @@ fn render_keybinds_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElem
         div()
             .p_3()
             .rounded(px(6.0))
-            .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.12))
+            .bg(theme::with_alpha(p.accent, 0.12))
             .border_1()
-            .border_color(theme::with_alpha(theme::ACCENT_BLUE_TEXT, 0.3))
+            .border_color(theme::with_alpha(card_accent_text, 0.3))
             .text_size(px(11.0))
-            .text_color(theme::color(theme::TEXT_LABEL))
+            .text_color(theme::color(card_ink.label))
             .child("Live Hyprland IPC: bindings update dynamically and re-apply automatically on configreloaded — no hyprland.lua edits required."),
     )
     .child(keybind_row(
@@ -1482,6 +1491,11 @@ fn render_keybinds_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElem
 }
 
 fn render_audio_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
+    let p = theme::active();
+    let card_ink = p.card_ink();
+    let sidebar_ink = p.sidebar_ink();
+    let control_ink = p.control_ink();
+    let card_accent_text = p.accent_text_on(p.bg_card);
     let separate = app.settings.separate_audio_tracks;
     let desktop_id = app.settings.desktop_audio_device.as_str();
     let mic_id = app.settings.mic_audio_device.as_str();
@@ -1542,9 +1556,9 @@ fn render_audio_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                     .overflow_y_scroll()
                     .py_1()
                     .rounded(px(6.0))
-                    .bg(theme::color(theme::BG_CARD))
+                    .bg(theme::color(p.bg_card))
                     .border_1()
-                    .border_color(theme::color(theme::BORDER_CONTROL))
+                    .border_color(theme::color(p.border_control))
                     .shadow_lg()
                     .flex()
                     .flex_col()
@@ -1604,9 +1618,9 @@ fn render_audio_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                             .overflow_y_scroll()
                             .py_1()
                             .rounded(px(6.0))
-                            .bg(theme::color(theme::BG_CARD))
+                            .bg(theme::color(p.bg_card))
                             .border_1()
-                            .border_color(theme::color(theme::BORDER_CONTROL))
+                            .border_color(theme::color(p.border_control))
                             .shadow_lg()
                             .flex()
                             .flex_col()
@@ -1641,13 +1655,13 @@ fn render_audio_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                     .h(px(34.0))
                     .px_3()
                     .rounded(px(6.0))
-                    .bg(theme::with_alpha(theme::BG_SIDEBAR, 0.7))
+                    .bg(theme::with_alpha(p.bg_sidebar, 0.7))
                     .border_1()
-                    .border_color(theme::color(theme::BORDER_SHELL))
+                    .border_color(theme::color(p.border_shell))
                     .flex()
                     .items_center()
                     .text_size(px(12.0))
-                    .text_color(theme::color(theme::TEXT_MUTED))
+                    .text_color(theme::color(sidebar_ink.muted))
                     .child("Disabled while Track Separation is OFF")
                     .into_any_element()
             })
@@ -1662,9 +1676,9 @@ fn render_audio_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
         div()
             .p_3()
             .rounded(px(6.0))
-            .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.12))
+            .bg(theme::with_alpha(p.accent, 0.12))
             .border_1()
-            .border_color(theme::with_alpha(theme::ACCENT_BLUE_TEXT, 0.3))
+            .border_color(theme::with_alpha(card_accent_text, 0.3))
             .flex()
             .flex_col()
             .gap_1()
@@ -1681,22 +1695,22 @@ fn render_audio_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                             .px_1p5()
                             .py_0p5()
                             .rounded(px(4.0))
-                            .bg(theme::color(theme::ACCENT_BLUE))
-                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                            .bg(theme::color(p.accent))
+                            .text_color(theme::color(p.on_accent))
                             .child("-ac opus"),
                     )
                     .child(
                         div()
                             .text_size(px(12.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                            .text_color(theme::color(card_ink.primary))
                             .child("Lossless Opus Stream Copy"),
                     ),
             )
             .child(
                 div()
                     .text_size(px(11.0))
-                    .text_color(theme::color(theme::TEXT_SECONDARY))
+                    .text_color(theme::color(card_ink.secondary))
                     .child("Stored clips record Opus audio in .mkv and preserve both tracks untouched via -c:a copy during compression and trimming."),
             ),
     )
@@ -1713,14 +1727,14 @@ fn render_audio_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                     .h(px(28.0))
                     .px_2p5()
                     .rounded(px(6.0))
-                    .bg(theme::color(theme::BG_CONTROL))
+                    .bg(theme::color(p.bg_control))
                     .border_1()
-                    .border_color(theme::color(theme::BORDER_CONTROL))
+                    .border_color(theme::color(p.border_control))
                     .flex()
                     .items_center()
                     .text_size(px(11.0))
-                    .text_color(theme::color(theme::TEXT_LABEL))
-                    .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+                    .text_color(theme::color(control_ink.label))
+                    .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         refresh_hardware_info(this, cx);
                     }))
@@ -1745,6 +1759,11 @@ fn render_audio_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
 }
 
 fn render_compression_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
+    let p = theme::active();
+    let card_ink = p.card_ink();
+    let sidebar_ink = p.sidebar_ink();
+    let control_ink = p.control_ink();
+    let sidebar_accent_text = p.accent_text_on(p.bg_sidebar);
     let auto_compress = app.settings.auto_compress;
     let preset = app.settings.compression_preset;
     let auto_prune = app.settings.auto_prune_enabled;
@@ -1868,12 +1887,12 @@ fn render_compression_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyE
                             .h(px(34.0))
                             .px_3()
                             .rounded(px(6.0))
-                            .bg(theme::color(theme::BG_SIDEBAR))
+                            .bg(theme::color(p.bg_sidebar))
                             .border_1()
                             .border_color(if clips_focused {
-                                theme::color(theme::ACCENT_BLUE_TEXT)
+                                theme::color(sidebar_accent_text)
                             } else {
-                                theme::color(theme::BORDER_CONTROL)
+                                theme::color(p.border_control)
                             })
                             .flex()
                             .items_center()
@@ -1909,10 +1928,10 @@ fn render_compression_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyE
                                             .text_ellipsis()
                                             .px_1()
                                             .rounded(px(3.0))
-                                            .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.45))
+                                            .bg(theme::with_alpha(p.accent, 0.45))
                                             .font_family(theme::FONT_MONO)
                                             .text_size(px(12.0))
-                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .text_color(theme::color(sidebar_ink.primary))
                                             .child(app.settings_state.clips_dir_draft.clone()),
                                     )
                                 },
@@ -1930,7 +1949,7 @@ fn render_compression_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyE
                                             .text_ellipsis()
                                             .font_family(theme::FONT_MONO)
                                             .text_size(px(12.0))
-                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .text_color(theme::color(sidebar_ink.primary))
                                             .child(if clips_focused {
                                                 format!("{}|", app.settings_state.clips_dir_draft)
                                             } else {
@@ -1947,15 +1966,15 @@ fn render_compression_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyE
                             .h(px(34.0))
                             .px_3()
                             .rounded(px(6.0))
-                            .bg(theme::color(theme::BG_CONTROL))
+                            .bg(theme::color(p.bg_control))
                             .border_1()
-                            .border_color(theme::color(theme::BORDER_CONTROL))
+                            .border_color(theme::color(p.border_control))
                             .flex()
                             .items_center()
                             .text_size(px(12.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::color(theme::TEXT_LABEL))
-                            .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+                            .text_color(theme::color(control_ink.label))
+                            .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.settings_state.input_selected_all = false;
                                 open_clips_dir_picker(this, cx);
@@ -2066,7 +2085,7 @@ fn render_compression_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyE
             .border_color(theme::with_alpha(theme::SAVED_GOLD, 0.45))
             .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme::color(theme::SAVED_GOLD_TEXT))
+            .text_color(theme::color(card_ink.saved_text))
             .child("★ Saved clips are always skipped"),
     )
     .into_any_element()
@@ -2091,12 +2110,14 @@ fn toggle_dropdown(app: &mut TrophyApp, dropdown: SettingsDropdown, cx: &mut Con
 }
 
 fn settings_card(title: &'static str, subtitle: &'static str) -> gpui::Div {
+    let p = theme::active();
+    let card_ink = p.card_ink();
     div()
         .p_5()
         .rounded(px(8.0))
-        .bg(theme::color(theme::BG_CARD))
+        .bg(theme::color(p.bg_card))
         .border_1()
-        .border_color(theme::color(theme::BORDER_DIV))
+        .border_color(theme::color(p.border_div))
         .flex()
         .flex_col()
         .gap_4()
@@ -2109,19 +2130,20 @@ fn settings_card(title: &'static str, subtitle: &'static str) -> gpui::Div {
                     div()
                         .text_size(px(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(theme::color(card_ink.primary))
                         .child(title),
                 )
                 .child(
                     div()
                         .text_size(px(11.0))
-                        .text_color(theme::color(theme::TEXT_SECONDARY))
+                        .text_color(theme::color(card_ink.secondary))
                         .child(subtitle),
                 ),
         )
 }
 
 fn field_group(label: &'static str) -> gpui::Div {
+    let card_ink = theme::active().card_ink();
     div()
         .flex()
         .flex_col()
@@ -2130,24 +2152,26 @@ fn field_group(label: &'static str) -> gpui::Div {
             div()
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme::color(theme::TEXT_LABEL))
+                .text_color(theme::color(card_ink.label))
                 .child(label),
         )
 }
 
 fn field_hint(text: &'static str) -> AnyElement {
+    let card_ink = theme::active().card_ink();
     div()
         .text_size(px(10.0))
-        .text_color(theme::color(theme::TEXT_MUTED))
+        .text_color(theme::color(card_ink.muted))
         .child(text)
         .into_any_element()
 }
 
 fn card_divider() -> AnyElement {
+    let p = theme::active();
     div()
         .h(px(1.0))
         .w_full()
-        .bg(theme::color(theme::BORDER_DIV))
+        .bg(theme::color(p.border_div))
         .into_any_element()
 }
 
@@ -2157,6 +2181,8 @@ fn segmented_button(
     active: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    let p = theme::active();
+    let control_ink = p.control_ink();
     div()
         .id(id)
         .flex_1()
@@ -2175,15 +2201,15 @@ fn segmented_button(
             FontWeight::MEDIUM
         })
         .when(active, |el| {
-            el.bg(theme::color(theme::ACCENT_BLUE))
-                .border_color(theme::color(theme::ACCENT_BLUE_TEXT))
-                .text_color(theme::color(theme::TEXT_PRIMARY))
+            el.bg(theme::color(p.accent))
+                .border_color(theme::color(p.accent_text_on(p.bg_card)))
+                .text_color(theme::color(p.on_accent))
         })
         .when(!active, |el| {
-            el.bg(theme::color(theme::BG_CONTROL))
-                .border_color(theme::color(theme::BORDER_CONTROL))
-                .text_color(theme::color(theme::TEXT_LABEL))
-                .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+            el.bg(theme::color(p.bg_control))
+                .border_color(theme::color(p.border_control))
+                .text_color(theme::color(control_ink.label))
+                .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
         })
         .on_click(on_click)
         .child(label)
@@ -2197,6 +2223,10 @@ fn toggle_row(
     enabled: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    let p = theme::active();
+    let card_ink = p.card_ink();
+    let sidebar_ink = p.sidebar_ink();
+    let card_accent_text = p.accent_text_on(p.bg_card);
     div()
         .id(id)
         .cursor_pointer()
@@ -2216,13 +2246,13 @@ fn toggle_row(
                     div()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(theme::color(card_ink.primary))
                         .child(label),
                 )
                 .child(
                     div()
                         .text_size(px(11.0))
-                        .text_color(theme::color(theme::TEXT_SECONDARY))
+                        .text_color(theme::color(card_ink.secondary))
                         .child(description),
                 ),
         )
@@ -2234,15 +2264,15 @@ fn toggle_row(
                 .flex_none()
                 .rounded_full()
                 .bg(if enabled {
-                    theme::color(theme::ACCENT_BLUE)
+                    theme::color(p.accent)
                 } else {
-                    theme::color(theme::BG_SIDEBAR)
+                    theme::color(p.bg_sidebar)
                 })
                 .border_1()
                 .border_color(if enabled {
-                    theme::color(theme::ACCENT_BLUE_TEXT)
+                    theme::color(card_accent_text)
                 } else {
-                    theme::color(theme::BORDER_CONTROL)
+                    theme::color(p.border_control)
                 })
                 .flex()
                 .items_center()
@@ -2252,7 +2282,11 @@ fn toggle_row(
                     div()
                         .size(px(16.0))
                         .rounded_full()
-                        .bg(theme::color(theme::TEXT_PRIMARY)),
+                        .bg(if enabled {
+                            theme::color(p.on_accent)
+                        } else {
+                            theme::color(sidebar_ink.secondary)
+                        }),
                 ),
         )
         .into_any_element()
@@ -2265,6 +2299,9 @@ fn render_dropdown(
     on_toggle: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
     menu: impl FnOnce() -> AnyElement,
 ) -> AnyElement {
+    let p = theme::active();
+    let control_ink = p.control_ink();
+    let card_accent_text = p.accent_text_on(p.bg_card);
     div()
         .relative()
         .w_full()
@@ -2275,18 +2312,18 @@ fn render_dropdown(
                 .h(px(34.0))
                 .px_3()
                 .rounded(px(6.0))
-                .bg(theme::color(theme::BG_CONTROL))
+                .bg(theme::color(p.bg_control))
                 .border_1()
                 .border_color(if open {
-                    theme::color(theme::ACCENT_BLUE_TEXT)
+                    theme::color(card_accent_text)
                 } else {
-                    theme::color(theme::BORDER_CONTROL)
+                    theme::color(p.border_control)
                 })
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+                .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
                 .on_mouse_down(MouseButton::Left, on_toggle)
                 .child(
                     div()
@@ -2295,14 +2332,14 @@ fn render_dropdown(
                         .overflow_hidden()
                         .text_ellipsis()
                         .text_size(px(12.0))
-                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(theme::color(control_ink.primary))
                         .child(label.to_string()),
                 )
                 .child(
                     div()
                         .flex_none()
                         .text_size(px(10.0))
-                        .text_color(theme::color(theme::TEXT_MUTED))
+                        .text_color(theme::color(control_ink.muted))
                         .child("▾"),
                 ),
         )
@@ -2317,6 +2354,9 @@ fn dropdown_item(
     selected: bool,
     on_select: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    let p = theme::active();
+    let card_ink = p.card_ink();
+    let card_accent_text = p.accent_text_on(p.bg_card);
     div()
         .id(id.into())
         .cursor_pointer()
@@ -2327,12 +2367,12 @@ fn dropdown_item(
         .justify_between()
         .gap_2()
         .when(selected, |el| {
-            el.bg(theme::with_alpha(theme::ACCENT_BLUE, 0.18))
-                .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+            el.bg(theme::with_alpha(p.accent, 0.18))
+                .text_color(theme::color(card_accent_text))
         })
         .when(!selected, |el| {
-            el.text_color(theme::color(theme::TEXT_LABEL))
-                .hover(|s| s.bg(theme::color(theme::BG_CONTROL)))
+            el.text_color(theme::color(card_ink.label))
+                .hover(move |s| s.bg(theme::color(p.bg_control)))
         })
         .on_mouse_down(MouseButton::Left, on_select)
         .child(
@@ -2361,7 +2401,7 @@ fn dropdown_item(
                             .text_ellipsis()
                             .font_family(theme::FONT_MONO)
                             .text_size(px(10.0))
-                            .text_color(theme::color(theme::TEXT_MUTED))
+                            .text_color(theme::color(card_ink.muted))
                             .child(sub.to_string()),
                     )
                 }),
@@ -2371,7 +2411,7 @@ fn dropdown_item(
                 div()
                     .flex_none()
                     .text_size(px(11.0))
-                    .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                    .text_color(theme::color(card_accent_text))
                     .child("✓"),
             )
         })
@@ -2386,6 +2426,12 @@ fn keybind_row(
     on_record: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     on_clear: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    let p = theme::active();
+    let card_ink = p.card_ink();
+    let sidebar_ink = p.sidebar_ink();
+    let control_ink = p.control_ink();
+    let sidebar_accent_text = p.accent_text_on(p.bg_sidebar);
+    let card_accent_text = p.accent_text_on(p.bg_card);
     let parts = format_keybind_parts(current_keybind);
 
     div()
@@ -2396,7 +2442,7 @@ fn keybind_row(
             div()
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme::color(theme::TEXT_LABEL))
+                .text_color(theme::color(card_ink.label))
                 .child(label),
         )
         .child(
@@ -2411,12 +2457,12 @@ fn keybind_row(
                         .h(px(34.0))
                         .px_3()
                         .rounded(px(6.0))
-                        .bg(theme::color(theme::BG_SIDEBAR))
+                        .bg(theme::color(p.bg_sidebar))
                         .border_1()
                         .border_color(if capturing {
-                            theme::color(theme::ACCENT_BLUE_TEXT)
+                            theme::color(sidebar_accent_text)
                         } else {
-                            theme::color(theme::BORDER_CONTROL)
+                            theme::color(p.border_control)
                         })
                         .flex()
                         .items_center()
@@ -2425,7 +2471,7 @@ fn keybind_row(
                             el.child(
                                 div()
                                     .text_size(px(12.0))
-                                    .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                                    .text_color(theme::color(sidebar_accent_text))
                                     .child("Press key combo… (Esc to cancel)"),
                             )
                         })
@@ -2433,7 +2479,7 @@ fn keybind_row(
                             el.child(
                                 div()
                                     .text_size(px(12.0))
-                                    .text_color(theme::color(theme::TEXT_MUTED))
+                                    .text_color(theme::color(sidebar_ink.muted))
                                     .child("Not bound"),
                             )
                         })
@@ -2447,7 +2493,7 @@ fn keybind_row(
                                         row.child(
                                             div()
                                                 .text_size(px(11.0))
-                                                .text_color(theme::color(theme::TEXT_MUTED))
+                                                .text_color(theme::color(sidebar_ink.muted))
                                                 .child("+"),
                                         )
                                     })
@@ -2456,15 +2502,15 @@ fn keybind_row(
                                             .px_2()
                                             .py_0p5()
                                             .rounded(px(4.0))
-                                            .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.2))
+                                            .bg(theme::with_alpha(p.accent, 0.2))
                                             .border_1()
                                             .border_color(theme::with_alpha(
-                                                theme::ACCENT_BLUE_TEXT,
+                                                sidebar_accent_text,
                                                 0.45,
                                             ))
                                             .font_family(theme::FONT_MONO)
                                             .text_size(px(11.0))
-                                            .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                                            .text_color(theme::color(sidebar_accent_text))
                                             .child(part),
                                     )
                             }))
@@ -2483,15 +2529,15 @@ fn keybind_row(
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .when(capturing, |el| {
-                            el.bg(theme::color(theme::ACCENT_BLUE))
-                                .border_color(theme::color(theme::ACCENT_BLUE_TEXT))
-                                .text_color(theme::color(theme::TEXT_PRIMARY))
+                            el.bg(theme::color(p.accent))
+                                .border_color(theme::color(card_accent_text))
+                                .text_color(theme::color(p.on_accent))
                         })
                         .when(!capturing, |el| {
-                            el.bg(theme::color(theme::BG_CONTROL))
-                                .border_color(theme::color(theme::BORDER_CONTROL))
-                                .text_color(theme::color(theme::TEXT_LABEL))
-                                .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+                            el.bg(theme::color(p.bg_control))
+                                .border_color(theme::color(p.border_control))
+                                .text_color(theme::color(control_ink.label))
+                                .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
                         })
                         .on_click(on_record)
                         .child(if capturing { "Cancel" } else { "Record" }),
@@ -2503,16 +2549,16 @@ fn keybind_row(
                         .h(px(34.0))
                         .px_3()
                         .rounded(px(6.0))
-                        .bg(theme::color(theme::BG_CONTROL))
+                        .bg(theme::color(p.bg_control))
                         .border_1()
-                        .border_color(theme::color(theme::BORDER_CONTROL))
+                        .border_color(theme::color(p.border_control))
                         .flex()
                         .items_center()
                         .text_size(px(12.0))
-                        .text_color(theme::color(theme::TEXT_SECONDARY))
-                        .hover(|s| {
-                            s.bg(theme::color(theme::BG_SIDEBAR))
-                                .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(theme::color(control_ink.secondary))
+                        .hover(move |s| {
+                            s.bg(theme::color(p.bg_sidebar))
+                                .text_color(theme::color(sidebar_ink.primary))
                         })
                         .on_click(on_clear)
                         .child("Clear"),
@@ -2533,6 +2579,9 @@ fn numeric_input_group(
     on_dec: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     on_inc: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    let p = theme::active();
+    let sidebar_ink = p.sidebar_ink();
+    let sidebar_accent_text = p.accent_text_on(p.bg_sidebar);
     let show_selection = focused && selected_all && !draft.is_empty();
     div()
         .flex_1()
@@ -2553,12 +2602,12 @@ fn numeric_input_group(
                                 .h(px(34.0))
                                 .px_3()
                                 .rounded(px(6.0))
-                                .bg(theme::color(theme::BG_SIDEBAR))
+                                .bg(theme::color(p.bg_sidebar))
                                 .border_1()
                                 .border_color(if focused {
-                                    theme::color(theme::ACCENT_BLUE_TEXT)
+                                    theme::color(sidebar_accent_text)
                                 } else {
-                                    theme::color(theme::BORDER_CONTROL)
+                                    theme::color(p.border_control)
                                 })
                                 .flex()
                                 .items_center()
@@ -2570,10 +2619,10 @@ fn numeric_input_group(
                                         div()
                                             .px_1()
                                             .rounded(px(3.0))
-                                            .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.45))
+                                            .bg(theme::with_alpha(p.accent, 0.45))
                                             .font_family(theme::FONT_MONO)
                                             .text_size(px(12.0))
-                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .text_color(theme::color(sidebar_ink.primary))
                                             .child(draft.to_string()),
                                     )
                                 })
@@ -2582,7 +2631,7 @@ fn numeric_input_group(
                                         div()
                                             .font_family(theme::FONT_MONO)
                                             .text_size(px(12.0))
-                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .text_color(theme::color(sidebar_ink.primary))
                                             .child(if focused {
                                                 format!("{draft}|")
                                             } else {
@@ -2603,21 +2652,23 @@ fn stepper_btn(
     symbol: &'static str,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    let p = theme::active();
+    let control_ink = p.control_ink();
     div()
         .id(id)
         .cursor_pointer()
         .size(px(34.0))
         .flex_none()
         .rounded(px(6.0))
-        .bg(theme::color(theme::BG_CONTROL))
+        .bg(theme::color(p.bg_control))
         .border_1()
-        .border_color(theme::color(theme::BORDER_CONTROL))
+        .border_color(theme::color(p.border_control))
         .flex()
         .items_center()
         .justify_center()
         .text_size(px(14.0))
-        .text_color(theme::color(theme::TEXT_LABEL))
-        .hover(|s| s.bg(theme::color(theme::BG_SIDEBAR)))
+        .text_color(theme::color(control_ink.label))
+        .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
         .on_click(on_click)
         .child(symbol)
         .into_any_element()

@@ -126,8 +126,9 @@ impl StatusBanner {
 }
 
 pub fn status_banner_style(kind: BannerKind) -> (u32, u32, &'static str) {
+    let p = theme::active();
     match kind {
-        BannerKind::Notice => (theme::ACCENT_BLUE, theme::ACCENT_BLUE_TEXT, "Notice"),
+        BannerKind::Notice => (p.accent, p.accent_text, "Notice"),
         BannerKind::Error => (theme::DANGER_RED, theme::DANGER_RED, "Error"),
     }
 }
@@ -451,6 +452,7 @@ impl TrophyApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = db.load_settings().unwrap_or_default();
+        theme::set_active(theme::derive_palette(&settings.theme));
         let filter = LibraryFilter::default();
         let query = filter.to_clip_query();
         let stats = db.library_stats().unwrap_or_default();
@@ -539,6 +541,7 @@ impl TrophyApp {
 
     pub fn refresh_library(&mut self, cx: &mut Context<Self>) {
         if let Ok(settings) = self.db.load_settings() {
+            theme::set_active(theme::derive_palette(&settings.theme));
             self.settings = settings;
             self.settings_state.sync_drafts_from_settings(&self.settings);
         }
@@ -1455,14 +1458,15 @@ impl Render for TrophyApp {
             Route::Settings => settings_view::render_settings(self, window, cx),
         };
 
+        let p = theme::active();
         div()
             .id("trophy-root")
             .size_full()
             .flex()
             .flex_row()
-            .bg(theme::color(theme::BG_CANVAS))
+            .bg(theme::color(p.bg_canvas))
             .font_family(theme::FONT_UI)
-            .text_color(theme::color(theme::TEXT_PRIMARY))
+            .text_color(theme::color(p.text_primary))
             .track_focus(&self.search_focus)
             .on_key_down(cx.listener(Self::on_search_key_down))
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
@@ -1756,9 +1760,10 @@ mod tests {
 
     #[test]
     fn status_banners_never_use_saved_gold_and_close_clears_open_clip_at_most_once() {
+        let p = theme::active();
         let (notice_fill, notice_text, notice_title) = status_banner_style(BannerKind::Notice);
-        assert_eq!(notice_fill, theme::ACCENT_BLUE);
-        assert_eq!(notice_text, theme::ACCENT_BLUE_TEXT);
+        assert_eq!(notice_fill, p.accent);
+        assert_eq!(notice_text, p.accent_text);
         assert_eq!(notice_title, "Notice");
         assert_ne!(notice_fill, theme::SAVED_GOLD);
         assert_ne!(notice_text, theme::SAVED_GOLD_TEXT);
