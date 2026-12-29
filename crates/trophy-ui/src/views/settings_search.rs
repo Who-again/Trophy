@@ -280,56 +280,64 @@ pub(crate) fn move_selection(current: usize, len: usize, delta: isize) -> usize 
     ((current + delta).rem_euclid(len_i)) as usize
 }
 
+pub(crate) fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
 pub fn search_settings(query: &str) -> Vec<&'static SettingSearchEntry> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
 
-    let tokens: Vec<String> = trimmed
-        .to_ascii_lowercase()
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
+    let Some(first) = trimmed.split_ascii_whitespace().next() else {
+        return Vec::new();
+    };
+    let first_bytes = first.as_bytes();
 
     let mut ranked: Vec<(u8, usize, &'static SettingSearchEntry)> = Vec::new();
 
     for (idx, entry) in SETTINGS_SEARCH_INDEX.iter().enumerate() {
-        let title_lower = entry.title.to_ascii_lowercase();
-        let desc_lower = entry.description.to_ascii_lowercase();
-        let cat_lower = entry.category.label().to_ascii_lowercase();
-        let id_lower = entry.id.to_ascii_lowercase();
-
-        let all_match = tokens.iter().all(|token| {
-            title_lower.contains(token.as_str())
-                || id_lower.contains(token.as_str())
-                || desc_lower.contains(token.as_str())
-                || cat_lower.contains(token.as_str())
+        let all_match = trimmed.split_ascii_whitespace().all(|token| {
+            contains_ascii_ignore_case(entry.title, token)
+                || contains_ascii_ignore_case(entry.id, token)
+                || contains_ascii_ignore_case(entry.description, token)
+                || contains_ascii_ignore_case(entry.category.label(), token)
                 || entry
                     .keywords
                     .iter()
-                    .any(|kw| kw.to_ascii_lowercase().contains(token.as_str()))
+                    .any(|kw| contains_ascii_ignore_case(kw, token))
         });
 
         if !all_match {
             continue;
         }
 
-        let first = &tokens[0];
-        let rank = if title_lower.starts_with(first.as_str()) {
+        let title_bytes = entry.title.as_bytes();
+        let rank = if title_bytes.len() >= first_bytes.len()
+            && title_bytes[..first_bytes.len()].eq_ignore_ascii_case(first_bytes)
+        {
             0
-        } else if title_lower.contains(first.as_str()) {
+        } else if contains_ascii_ignore_case(entry.title, first) {
             1
         } else if entry
             .keywords
             .iter()
-            .any(|kw| kw.eq_ignore_ascii_case(first.as_str()))
+            .any(|kw| kw.eq_ignore_ascii_case(first))
         {
             2
         } else if entry
             .keywords
             .iter()
-            .any(|kw| kw.to_ascii_lowercase().contains(first.as_str()))
+            .any(|kw| contains_ascii_ignore_case(kw, first))
         {
             3
         } else {
@@ -750,6 +758,7 @@ pub fn render_quick_search_modal(
                                         selected,
                                         p,
                                         card_ink,
+                                        control_ink,
                                         card_accent_text,
                                         cx.listener(move |this, _, _, cx| {
                                             jump_to_category(this, category, cx);
@@ -896,6 +905,7 @@ fn render_category_row(
     selected: bool,
     p: theme::ThemePalette,
     card_ink: theme::SurfaceInk,
+    control_ink: theme::SurfaceInk,
     card_accent_text: u32,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
@@ -911,8 +921,10 @@ fn render_category_row(
                 .border_color(theme::with_alpha(card_accent_text, 0.55))
         })
         .when(!selected, |el| {
-            el.border_color(gpui::transparent_black())
-                .hover(move |s| s.bg(theme::color(p.bg_control)))
+            el.border_color(gpui::transparent_black()).hover(move |s| {
+                s.bg(theme::color(p.bg_control))
+                    .text_color(theme::color(control_ink.primary))
+            })
         })
         .flex()
         .items_center()
@@ -988,8 +1000,10 @@ fn render_entry_row(
                 .border_color(theme::with_alpha(card_accent_text, 0.55))
         })
         .when(!selected, |el| {
-            el.border_color(gpui::transparent_black())
-                .hover(move |s| s.bg(theme::color(p.bg_control)))
+            el.border_color(gpui::transparent_black()).hover(move |s| {
+                s.bg(theme::color(p.bg_control))
+                    .text_color(theme::color(control_ink.primary))
+            })
         })
         .flex()
         .items_center()
@@ -1216,5 +1230,15 @@ mod tests {
         assert_eq!(move_selection(2, 5, 1), 3);
         assert_eq!(move_selection(2, 5, -1), 1);
         assert_eq!(move_selection(9, 3, 1), 0);
+    }
+
+    #[test]
+    fn contains_ascii_ignore_case_handles_empty_lengths_and_case() {
+        assert!(contains_ascii_ignore_case("Hello World", ""));
+        assert!(contains_ascii_ignore_case("", ""));
+        assert!(!contains_ascii_ignore_case("Hi", "Hello"));
+        assert!(contains_ascii_ignore_case("Discord Export", "discord"));
+        assert!(contains_ascii_ignore_case("discord export", "EXPORT"));
+        assert!(!contains_ascii_ignore_case("Audio Tracks", "video"));
     }
 }

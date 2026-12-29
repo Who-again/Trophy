@@ -1535,9 +1535,9 @@ fn render_media_switch_button(
             .into_any_element(),
         None => base
             .cursor_default()
-            .bg(theme::with_alpha(p.bg_card, 0.4))
-            .border_color(theme::with_alpha(p.border_div, 0.45))
-            .text_color(theme::with_alpha(ink.muted, 0.4))
+            .bg(theme::with_alpha(bg_hex, 0.65))
+            .border_color(theme::with_alpha(p.border_div, 0.5))
+            .text_color(theme::color(ink.muted))
             .into_any_element(),
     }
 }
@@ -3106,13 +3106,15 @@ fn render_inspector(
                         .as_deref()
                         .filter(|_| clip.compression_status == CompressionStatus::Failed),
                     |el, err| {
+                        let err_bg = theme::blend_over(theme::DANGER_RED, p.bg_card, 0.12);
+                        let err_text = theme::status_text_on(theme::DANGER_RED, err_bg);
                         el.child(
                             div()
                                 .p_2()
                                 .rounded(px(4.0))
                                 .bg(theme::with_alpha(theme::DANGER_RED, 0.12))
                                 .text_size(px(10.0))
-                                .text_color(theme::color(theme::DANGER_RED))
+                                .text_color(theme::color(err_text))
                                 .child(err.to_string()),
                         )
                     },
@@ -3131,6 +3133,12 @@ fn render_inspector(
                 .gap_2()
                 .when_some(export_status, |el, banner| {
                     let (bg_accent, _text_accent, label) = status_banner_style(banner.kind);
+                    let banner_bg = theme::blend_over(bg_accent, p.bg_card, 0.14);
+                    let banner_text = if banner.kind == BannerKind::Error {
+                        theme::status_text_on(theme::DANGER_RED, banner_bg)
+                    } else {
+                        theme::status_text_on(card_accent_text, banner_bg)
+                    };
                     el.child(
                         div()
                             .p_2p5()
@@ -3145,11 +3153,7 @@ fn render_inspector(
                             .child(
                                 div()
                                     .text_size(px(11.0))
-                                    .text_color(theme::color(if banner.kind == BannerKind::Error {
-                                        theme::DANGER_RED
-                                    } else {
-                                        card_accent_text
-                                    }))
+                                    .text_color(theme::color(banner_text))
                                     .child(format!("{label}: {}", banner.message)),
                             )
                             .child(

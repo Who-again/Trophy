@@ -541,8 +541,14 @@ impl TrophyApp {
 
     pub fn refresh_library(&mut self, cx: &mut Context<Self>) {
         if let Ok(settings) = self.db.load_settings() {
-            theme::set_active(theme::derive_palette(&settings.theme));
+            let dragging_picker = self.settings_state.color_picker.dragging.is_some();
+            let live_theme = self.settings.theme;
             self.settings = settings;
+            if dragging_picker {
+                self.settings.theme = live_theme;
+            } else {
+                theme::set_active(theme::derive_palette(&self.settings.theme));
+            }
             self.settings_state.sync_drafts_from_settings(&self.settings);
         }
         match self.db.library_stats() {

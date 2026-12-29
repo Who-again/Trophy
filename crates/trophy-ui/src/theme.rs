@@ -242,7 +242,15 @@ fn derive_accent_text(accent: u32, surface: u32) -> u32 {
     ensure_min_contrast(accent, surface, 4.5)
 }
 
-fn ensure_min_contrast(fg: u32, bg: u32, min_ratio: f32) -> u32 {
+pub fn status_text_on(fg: u32, bg: u32) -> u32 {
+    ensure_min_contrast(fg, bg, 4.5)
+}
+
+pub fn blend_over(fg: u32, bg: u32, alpha: f32) -> u32 {
+    mix_rgb(bg & 0xFFFFFF, fg & 0xFFFFFF, alpha)
+}
+
+pub fn ensure_min_contrast(fg: u32, bg: u32, min_ratio: f32) -> u32 {
     let fg = fg & 0xFFFFFF;
     let bg = bg & 0xFFFFFF;
     if contrast_ratio(fg, bg) >= min_ratio {
@@ -510,6 +518,52 @@ mod tests {
                 card_ink.saved_text,
                 p.bg_card,
                 contrast_ratio(card_ink.saved_text, p.bg_card)
+            );
+        }
+    }
+
+    #[test]
+    fn light_modern_status_and_gold_tint_contrast_meet_aa() {
+        let p = derive_palette(&BuiltInTheme::LightModern.default_config());
+        let canvas_ink = p.canvas_ink();
+
+        for (name, fg, bg) in [
+            (
+                "SUCCESS_GREEN autosave pill",
+                SUCCESS_GREEN,
+                blend_over(SUCCESS_GREEN, p.bg_canvas, 0.14),
+            ),
+            (
+                "DANGER_RED autosave pill",
+                DANGER_RED,
+                blend_over(DANGER_RED, p.bg_canvas, 0.14),
+            ),
+            (
+                "DANGER_RED player export banner",
+                DANGER_RED,
+                blend_over(DANGER_RED, p.bg_card, 0.14),
+            ),
+            (
+                "DANGER_RED player compression error",
+                DANGER_RED,
+                blend_over(DANGER_RED, p.bg_card, 0.12),
+            ),
+            (
+                "bulk-save-btn resting 0.18",
+                canvas_ink.saved_text,
+                blend_over(SAVED_GOLD, p.bg_canvas, 0.18),
+            ),
+            (
+                "bulk-save-btn hover 0.28",
+                canvas_ink.saved_text,
+                blend_over(SAVED_GOLD, p.bg_canvas, 0.28),
+            ),
+        ] {
+            let adjusted = status_text_on(fg, bg);
+            let ratio = contrast_ratio(adjusted, bg);
+            assert!(
+                ratio >= 4.5,
+                "{name}: adjusted {adjusted:#08x} on {bg:#08x} had contrast {ratio:.2}"
             );
         }
     }

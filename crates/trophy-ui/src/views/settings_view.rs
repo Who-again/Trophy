@@ -790,9 +790,12 @@ pub fn handle_key_down(
     let ks = &event.keystroke;
 
     // 1. Escape unwinds active overlays/inputs in strict priority order.
-    if ks.key == "escape"
-        && !(app.settings_state.capturing_keybind.is_some() && ks.modifiers.modified())
-    {
+    let escape_allowed = if app.settings_state.capturing_keybind.is_some() {
+        !ks.modifiers.modified()
+    } else {
+        !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform
+    };
+    if ks.key == "escape" && escape_allowed {
         match resolve_settings_escape(
             app.settings_state.capturing_keybind.is_some(),
             app.settings_state.search_palette.open,
@@ -1219,7 +1222,11 @@ pub fn render_settings(
                         .items_center()
                         .gap_2()
                         .child(settings_search::render_search_trigger_pill(cx))
-                        .child(
+                        .child({
+                            let status_pill_bg =
+                                theme::blend_over(status_pill_color, p.bg_canvas, 0.14);
+                            let status_pill_text_color =
+                                theme::status_text_on(status_pill_color, status_pill_bg);
                             div()
                                 .id("settings-autosave-pill")
                                 .px_3()
@@ -1241,10 +1248,10 @@ pub fn render_settings(
                                     div()
                                         .text_size(px(11.0))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme::color(status_pill_color))
+                                        .text_color(theme::color(status_pill_text_color))
                                         .child(status_pill_text),
-                                ),
-                        ),
+                                )
+                        }),
                 ),
         )
         // Centered single-column scrollable layout (max 880px)

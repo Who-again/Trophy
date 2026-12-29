@@ -618,6 +618,7 @@ pub fn render_color_picker_popover(
 
     let p = theme::active();
     let card_ink = p.card_ink();
+    let control_ink = p.control_ink();
     let accent_link = p.accent_text_on(p.bg_card);
 
     let current_hex = state.current_hex();
@@ -708,7 +709,7 @@ pub fn render_color_picker_popover(
                                 .text_color(theme::color(card_ink.secondary))
                                 .hover(move |s| {
                                     s.bg(theme::color(p.bg_control))
-                                        .text_color(theme::color(card_ink.primary))
+                                        .text_color(theme::color(control_ink.primary))
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();

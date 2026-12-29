@@ -113,27 +113,58 @@ pub fn resolve_sound_path(sound_id: &str, custom_sounds: &[CustomSound]) -> Opti
         if let Some(path) = first_existing_sound(candidates) {
             return Some(path);
         }
+        if sound_id == BUILTIN_SOUNDS[0].0 {
+            return None;
+        }
     }
 
+    resolve_builtin_fallback()
+}
+
+/// Returns the first existing, valid built-in `.oga` fallback sound path, if any.
+pub fn resolve_builtin_fallback() -> Option<PathBuf> {
     BUILTIN_SOUNDS
         .first()
         .and_then(|(_, _, candidates)| first_existing_sound(candidates))
 }
 
+fn is_builtin_sound_path(path: &Path) -> bool {
+    BUILTIN_SOUNDS
+        .iter()
+        .flat_map(|(_, _, candidates)| candidates.iter())
+        .any(|candidate| Path::new(candidate) == path)
+}
+
 /// Plays `path` asynchronously at `volume_percent` (clamped to `0..=100`) via `ffmpeg` piped
-/// into `pw-play -`, falling back to direct `pw-play` if `ffmpeg` is unavailable.
+/// into `pw-play -`, falling back to direct `pw-play` if `ffmpeg` is unavailable, and falling
+/// back once to a built-in `.oga` candidate if playback of a custom sound fails.
 pub fn play_sound_async(path: PathBuf, volume_percent: u8) {
     if path.as_os_str().is_empty() || !is_valid_sound_file(&path) {
         return;
     }
 
     let gain = f32::from(volume_percent.min(100)) / 100.0;
+    let fallback = (!is_builtin_sound_path(&path))
+        .then(resolve_builtin_fallback)
+        .flatten();
     thread::spawn(move || {
-        play_sound_blocking(&path, gain);
+        play_sound_with_fallback_blocking(&path, gain, fallback.as_deref());
     });
 }
 
-fn play_sound_blocking(path: &Path, gain: f32) {
+fn play_sound_with_fallback_blocking(path: &Path, gain: f32, fallback: Option<&Path>) -> bool {
+    if play_sound_blocking(path, gain) {
+        return true;
+    }
+    if let Some(fb) = fallback {
+        if fb != path && is_valid_sound_file(fb) {
+            return play_sound_blocking(fb, gain);
+        }
+    }
+    false
+}
+
+fn play_sound_blocking(path: &Path, gain: f32) -> bool {
     let volume_filter = format!("volume={gain:.3}");
     let ffmpeg = Command::new("ffmpeg")
         .args(["-v", "error", "-hide_banner", "-i"])
@@ -149,7 +180,7 @@ fn play_sound_blocking(path: &Path, gain: f32) {
             let Some(ffmpeg_stdout) = ffmpeg_child.stdout.take() else {
                 let _ = ffmpeg_child.kill();
                 let _ = ffmpeg_child.wait();
-                return;
+                return false;
             };
 
             let mut pw_cmd = Command::new("pw-play");
@@ -164,23 +195,24 @@ fn play_sound_blocking(path: &Path, gain: f32) {
 
             match pw_play {
                 Ok(mut pw_child) => {
-                    let _ = pw_child.wait();
-                    let _ = ffmpeg_child.wait();
+                    let pw_ok = pw_child.wait().is_ok_and(|s| s.success());
+                    let ffmpeg_ok = ffmpeg_child.wait().is_ok_and(|s| s.success());
+                    pw_ok && ffmpeg_ok
                 }
                 Err(_) => {
                     let _ = ffmpeg_child.kill();
                     let _ = ffmpeg_child.wait();
+                    false
                 }
             }
         }
-        Err(_) => {
-            let _ = Command::new("pw-play")
-                .arg(path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
+        Err(_) => Command::new("pw-play")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success()),
     }
 }
 
@@ -333,8 +365,29 @@ mod tests {
 
         let corrupt_mp3 = dir.path().join("corrupt.mp3");
         std::fs::write(&corrupt_mp3, b"not-valid-audio-frames").expect("write corrupt mp3");
-        play_sound_async(corrupt_mp3, 80);
+        assert!(!play_sound_blocking(&corrupt_mp3, 0.8));
         play_sound_async(txt_path, 80);
         play_sound_async(PathBuf::new(), 80);
+    }
+
+    #[test]
+    fn play_sound_with_fallback_handles_corrupt_primary_and_fallback_without_looping() {
+        let dir = TempDir::new().expect("tempdir");
+        let corrupt_primary = dir.path().join("primary.mp3");
+        let corrupt_fallback = dir.path().join("fallback.oga");
+        std::fs::write(&corrupt_primary, b"not-valid-primary-audio").expect("write primary");
+        std::fs::write(&corrupt_fallback, b"not-valid-fallback-audio").expect("write fallback");
+
+        assert!(!play_sound_with_fallback_blocking(
+            &corrupt_primary,
+            0.8,
+            Some(&corrupt_fallback),
+        ));
+        assert!(!play_sound_with_fallback_blocking(
+            &corrupt_primary,
+            0.8,
+            Some(&corrupt_primary),
+        ));
+        assert!(!play_sound_with_fallback_blocking(&corrupt_primary, 0.8, None));
     }
 }

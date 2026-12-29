@@ -374,10 +374,27 @@ fn render_library_header(
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .when(target_saved, |el| {
+                                let bulk_save_bg =
+                                    theme::blend_over(theme::SAVED_GOLD, p.bg_canvas, 0.18);
+                                let bulk_save_hover_bg =
+                                    theme::blend_over(theme::SAVED_GOLD, p.bg_canvas, 0.28);
+                                let bulk_save_text = theme::ensure_min_contrast(
+                                    canvas_ink.saved_text,
+                                    bulk_save_bg,
+                                    4.5,
+                                );
+                                let bulk_save_hover_text = theme::ensure_min_contrast(
+                                    canvas_ink.saved_text,
+                                    bulk_save_hover_bg,
+                                    4.5,
+                                );
                                 el.bg(theme::with_alpha(theme::SAVED_GOLD, 0.18))
                                     .border_color(theme::color(theme::SAVED_GOLD))
-                                    .text_color(theme::color(canvas_ink.saved_text))
-                                    .hover(|s| s.bg(theme::with_alpha(theme::SAVED_GOLD, 0.28)))
+                                    .text_color(theme::color(bulk_save_text))
+                                    .hover(move |s| {
+                                        s.bg(theme::with_alpha(theme::SAVED_GOLD, 0.28))
+                                            .text_color(theme::color(bulk_save_hover_text))
+                                    })
                                     .child("★ Save")
                             })
                             .when(!target_saved, |el| {
@@ -925,18 +942,26 @@ fn render_toolbar(app: &TrophyApp, p: theme::ThemePalette, cx: &mut Context<Trop
                 .h(px(34.0))
                 .px_3p5()
                 .rounded(px(6.0))
-                .bg(if replay_active {
-                    theme::color(p.accent)
-                } else {
-                    theme::with_alpha(p.accent, 0.45)
+                .when(replay_active, |el| {
+                    el.bg(theme::color(p.accent))
+                        .text_color(theme::color(p.on_accent))
+                        .hover(|s| s.opacity(0.9))
+                })
+                .when(!replay_active, |el| {
+                    el.bg(theme::color(p.bg_control))
+                        .border_1()
+                        .border_color(theme::color(p.border_control))
+                        .text_color(theme::color(control_ink.muted))
+                        .hover(move |s| {
+                            s.bg(theme::color(p.bg_card))
+                                .text_color(theme::color(p.card_ink().label))
+                        })
                 })
                 .flex()
                 .items_center()
                 .gap_1p5()
                 .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::color(p.on_accent))
-                .hover(|s| s.opacity(0.9))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if !this.status.replay_active {
                         this.status_banner = Some(StatusBanner::notice(

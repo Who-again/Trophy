@@ -19,6 +19,7 @@ use crate::theme::{self, ThemePalette};
 use crate::views::color_picker::{
     render_color_picker_popover, ColorPickerState, ColorPickerTarget, ColorPickerUpdate,
 };
+use crate::views::settings_search::contains_ascii_ignore_case;
 use crate::views::settings_view::{
     card_divider, commit_pending_if_focused, highlight_card, highlight_section, is_highlighted,
     persist_settings, settings_card, toggle_row, SettingsInputField,
@@ -57,7 +58,7 @@ pub fn filter_theme_presets_indexed<'a>(
     query: &str,
     custom: &'a [CustomThemePreset],
 ) -> (Vec<BuiltInTheme>, Vec<(usize, &'a CustomThemePreset)>) {
-    let needle = query.trim().to_ascii_lowercase();
+    let needle = query.trim();
     if needle.is_empty() {
         return (
             BuiltInTheme::ALL.to_vec(),
@@ -67,14 +68,36 @@ pub fn filter_theme_presets_indexed<'a>(
 
     let builtins = BuiltInTheme::ALL
         .into_iter()
-        .filter(|preset| preset.display_name().to_ascii_lowercase().contains(&needle))
+        .filter(|preset| contains_ascii_ignore_case(preset.display_name(), needle))
         .collect();
     let matched_custom = custom
         .iter()
         .enumerate()
-        .filter(|(_, preset)| preset.name.to_ascii_lowercase().contains(&needle))
+        .filter(|(_, preset)| contains_ascii_ignore_case(&preset.name, needle))
         .collect();
     (builtins, matched_custom)
+}
+
+fn filter_theme_preset_indices(
+    query: &str,
+    custom: &[CustomThemePreset],
+) -> (Vec<BuiltInTheme>, Vec<usize>) {
+    let needle = query.trim();
+    if needle.is_empty() {
+        return (BuiltInTheme::ALL.to_vec(), (0..custom.len()).collect());
+    }
+
+    let builtins = BuiltInTheme::ALL
+        .into_iter()
+        .filter(|preset| contains_ascii_ignore_case(preset.display_name(), needle))
+        .collect();
+    let matched_indices = custom
+        .iter()
+        .enumerate()
+        .filter(|(_, preset)| contains_ascii_ignore_case(&preset.name, needle))
+        .map(|(orig_idx, _)| orig_idx)
+        .collect();
+    (builtins, matched_indices)
 }
 
 pub fn reset_preset_scroll(handle: &UniformListScrollHandle) {
@@ -250,10 +273,17 @@ fn open_custom_sound_picker(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
     cx.spawn(async move |this, cx| {
         let outcome = bg
             .spawn(async move {
-                let rt = tokio::runtime::Builder::new_current_thread()
+                let rt = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .ok()?;
+                {
+                    Ok(rt) => rt,
+                    Err(err) => {
+                        return Some(Err(anyhow::anyhow!(
+                            "failed to start file picker runtime: {err}"
+                        )));
+                    }
+                };
                 let picked = rt.block_on(async move {
                     rfd::AsyncFileDialog::new()
                         .set_title("Import Notification Sound")
@@ -347,14 +377,10 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
     let sidebar_accent_text = p.accent_text_on(p.bg_sidebar);
 
     let custom_count = app.settings.custom_themes.len();
-    let (matched_builtins, matched_custom) = filter_theme_presets_indexed(
+    let (matched_builtins, matched_custom_indices) = filter_theme_preset_indices(
         &app.settings_state.preset_search_draft,
         &app.settings.custom_themes,
     );
-    let matched_custom_indices: Vec<usize> = matched_custom
-        .into_iter()
-        .map(|(orig_idx, _)| orig_idx)
-        .collect();
     let total_presets = matched_builtins.len() + matched_custom_indices.len();
     let row_count = preset_row_count(total_presets);
     let scroll_handle = app.settings_state.preset_scroll_handle.clone();
@@ -433,10 +459,14 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme::color(control_ink.label))
-                        .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
+                        .hover(move |s| {
+                            s.bg(theme::color(p.bg_sidebar))
+                                .text_color(theme::color(sidebar_ink.label))
+                        })
                         .on_click(cx.listener(|this, _, _, cx| {
                             commit_pending_if_focused(this, cx);
                             this.settings_state.color_picker.close();
+                            this.settings_state.preset_error = None;
                             this.settings.theme_preset_id =
                                 BuiltInTheme::VsCodeDark.id().to_string();
                             this.settings.theme = BuiltInTheme::VsCodeDark.default_config();
@@ -848,6 +878,9 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                                                 theme::color(p.border_control)
                                             })
                                             .hover(|s| s.opacity(0.85))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 commit_pending_if_focused(this, cx);
                                                 this.settings.theme.accent = dot_hex;
@@ -1269,6 +1302,7 @@ fn render_hex_trigger(
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
     let control_ink = p.control_ink();
+    let sidebar_ink = p.sidebar_ink();
     let active_border = p.accent_text_on(p.bg_card);
     div()
         .id(id)
@@ -1286,7 +1320,11 @@ fn render_hex_trigger(
         .flex()
         .items_center()
         .gap_2()
-        .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
+        .text_color(theme::color(control_ink.primary))
+        .hover(move |s| {
+            s.bg(theme::color(p.bg_sidebar))
+                .text_color(theme::color(sidebar_ink.primary))
+        })
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, _, cx| {
@@ -1336,6 +1374,7 @@ fn render_surface_override_row(
 ) -> AnyElement {
     let card_ink = p.card_ink();
     let control_ink = p.control_ink();
+    let sidebar_ink = p.sidebar_ink();
     let is_custom = override_hex.is_some();
 
     div()
@@ -1432,6 +1471,9 @@ fn render_surface_override_row(
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme::color(card_accent_text))
                             .hover(|s| s.opacity(0.8))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 commit_pending_if_focused(this, cx);
                                 let next_hex = reset_picker_target(this, target);
@@ -1462,7 +1504,10 @@ fn render_surface_override_row(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme::color(control_ink.label))
-                        .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
+                        .hover(move |s| {
+                            s.bg(theme::color(p.bg_sidebar))
+                                .text_color(theme::color(sidebar_ink.label))
+                        })
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
@@ -1492,6 +1537,7 @@ fn render_notifications_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> An
     let p = theme::active();
     let card_ink = p.card_ink();
     let control_ink = p.control_ink();
+    let sidebar_ink = p.sidebar_ink();
     let card_accent_text = p.accent_text_on(p.bg_card);
     let active_sound_id = app.settings.notification_sound_id.as_str();
     let volume = app.settings.notification_volume.min(100);
@@ -1691,7 +1737,10 @@ fn render_notifications_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> An
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::color(control_ink.label))
-                    .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
+                    .hover(move |s| {
+                        s.bg(theme::color(p.bg_sidebar))
+                            .text_color(theme::color(sidebar_ink.label))
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         commit_pending_if_focused(this, cx);
                         open_custom_sound_picker(this, cx);
@@ -1817,6 +1866,7 @@ fn render_sound_row(
 ) -> AnyElement {
     let card_ink = p.card_ink();
     let control_ink = p.control_ink();
+    let sidebar_ink = p.sidebar_ink();
     let card_accent_text = p.accent_text_on(p.bg_card);
 
     div()
@@ -1897,7 +1947,10 @@ fn render_sound_row(
                         .items_center()
                         .text_size(px(11.0))
                         .text_color(theme::color(control_ink.label))
-                        .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
+                        .hover(move |s| {
+                            s.bg(theme::color(p.bg_sidebar))
+                                .text_color(theme::color(sidebar_ink.label))
+                        })
                         .on_click(on_preview)
                         .child("▶ Preview"),
                 )
@@ -1923,7 +1976,10 @@ fn render_sound_row(
                             el.bg(theme::color(p.bg_control))
                                 .border_color(theme::color(p.border_control))
                                 .text_color(theme::color(control_ink.label))
-                                .hover(move |s| s.bg(theme::color(p.bg_sidebar)))
+                                .hover(move |s| {
+                                    s.bg(theme::color(p.bg_sidebar))
+                                        .text_color(theme::color(sidebar_ink.label))
+                                })
                                 .child("Select")
                         })
                         .on_click(on_select),

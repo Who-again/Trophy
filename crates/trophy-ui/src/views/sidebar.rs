@@ -111,7 +111,7 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
         .child(if on_settings {
             let active_category = app.settings_state.active_category;
             div()
-                .id("sidebar-scroll")
+                .id("sidebar-settings-scroll")
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -136,7 +136,10 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme::color(control_ink.label))
-                        .hover(move |s| s.bg(theme::color(p.bg_card)))
+                        .hover(move |s| {
+                            s.bg(theme::color(p.bg_card))
+                                .text_color(theme::color(card_ink.label))
+                        })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.navigate(Route::Library, window, cx);
                         }))
@@ -321,6 +324,7 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                             total_count,
                             on_library && app.filter.nav == NavFilter::All,
                             sidebar_ink.primary,
+                            card_ink.primary,
                             p,
                             cx.listener(|this, _, window, cx| {
                                 this.filter.select_sidebar_nav(NavFilter::All);
@@ -336,6 +340,7 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                             saved_count,
                             on_library && app.filter.nav == NavFilter::Saved,
                             sidebar_ink.saved_text,
+                            card_ink.saved_text,
                             p,
                             cx.listener(|this, _, window, cx| {
                                 this.filter.select_sidebar_nav(NavFilter::Saved);
@@ -351,6 +356,7 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                             compressing_count,
                             on_library && app.filter.nav == NavFilter::Compressing,
                             sidebar_accent_text,
+                            card_accent_text,
                             p,
                             cx.listener(|this, _, window, cx| {
                                 this.filter.select_sidebar_nav(NavFilter::Compressing);
@@ -388,6 +394,7 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                                 game.clip_count as usize,
                                 active,
                                 sidebar_ink.label,
+                                card_ink.label,
                                 p,
                                 cx.listener(move |this, _, window, cx| {
                                     this.filter
@@ -483,7 +490,10 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                             .bg(theme::color(p.bg_control))
                             .border_color(theme::color(p.border_control))
                             .text_color(theme::color(control_ink.label))
-                            .hover(move |s| s.bg(theme::color(p.bg_card)))
+                            .hover(move |s| {
+                                s.bg(theme::color(p.bg_card))
+                                    .text_color(theme::color(card_ink.label))
+                            })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, window, cx| {
@@ -519,6 +529,7 @@ fn settings_category_item(
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let sidebar_ink = p.sidebar_ink();
+    let card_ink = p.card_ink();
     let sidebar_accent_text = p.accent_text_on(p.bg_sidebar);
     let id = match category {
         SettingsCategory::RecordingVideo => "nav-settings-recording-video",
@@ -545,7 +556,10 @@ fn settings_category_item(
         .when(!active, |el| {
             el.border_color(theme::with_alpha(p.bg_sidebar, 0.0))
                 .text_color(theme::color(sidebar_ink.label))
-                .hover(move |s| s.bg(theme::color(p.bg_card)))
+                .hover(move |s| {
+                    s.bg(theme::color(p.bg_card))
+                        .text_color(theme::color(card_ink.label))
+                })
         })
         .on_click(on_click)
         .child(
@@ -564,12 +578,14 @@ fn settings_category_item(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn nav_item(
     id: impl Into<gpui::ElementId>,
     label: &str,
     count: usize,
     active: bool,
     accent_hex: u32,
+    hover_text_hex: u32,
     p: theme::ThemePalette,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
@@ -594,7 +610,10 @@ fn nav_item(
         .when(!active, |el| {
             el.border_color(theme::with_alpha(p.bg_sidebar, 0.0))
                 .text_color(theme::color(accent_hex))
-                .hover(|s| s.bg(theme::color(p.bg_card)))
+                .hover(move |s| {
+                    s.bg(theme::color(p.bg_card))
+                        .text_color(theme::color(hover_text_hex))
+                })
         })
         .on_click(on_click)
         .child(
