@@ -10,6 +10,7 @@
 
 ## Operational Boundaries
 - Use the `dev` branch (`origin/dev`) as the primary working branch for all development and commits — never commit directly to or merge into `main` unless the user explicitly approves and asks for it.
+- Always use FigCraft to design UI/UX mockups when proposing or revamping screens/layouts, and always create new frames alongside existing ones — never overwrite or modify existing FigCraft designs without explicit user permission.
 - Never run `sudo`, never write directly to `~/.local/bin/*`, and never kill running user processes.
 - Commit cleanly and provide copy-pasteable build, install, and restart commands for the user to run.
 - Write copy-pasteable commands in **fish**-compatible syntax (no bash `(...)` subshells); restart the daemon with `systemctl --user restart trophy-daemon.service` or `trophy daemon` (not `trophy daemon start/stop`).
