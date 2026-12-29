@@ -45,7 +45,7 @@
 | `crates/trophy-ui/src/app.rs` | Modify | Sync active palette on launch/load; add `settings_category` & `Escape` routing; update `theme::` calls to `theme::active()`. |
 | `crates/trophy-ui/src/views/library.rs` | Modify | Update `theme::` surface/text/accent reads to `theme::active()`. |
 | `crates/trophy-ui/src/views/player_view.rs` | Modify | Update `theme::` surface/text/accent reads to `theme::active()`. |
-| `crates/trophy-ui/src/views/sidebar.rs` | Modify | Render white Pac-Man SVG mark in 26×26 badge; swap library nav for `← Back to Library` + 5 `SettingsCategory` rows when `app.route == Route::Settings`; update `theme::` reads. |
+| `crates/trophy-ui/src/views/sidebar.rs` | Modify | Render exact verbatim `TrophyPacman.svg` foreground paths in a `36×36` accent badge; swap library nav for `← Back to Library` + 5 `SettingsCategory` rows when `app.route == Route::Settings`; update `theme::` reads. |
 | `crates/trophy-ui/src/views/mod.rs` | Modify | Export `color_picker`, `appearance_section`, `settings_search`. |
 | `crates/trophy-ui/src/views/color_picker.rs` | Create | `ColorPickerTarget`, `ColorPickerState`, cached `RenderImage` SV/Hue builders, HSV popover UI, `HEX`/`R`/`G`/`B` input handling, 5 `SHADES` chips. |
 | `crates/trophy-ui/src/views/appearance_section.rs` | Create | `Theme & Surface Shades` card (bounded 2-row scrollable presets grid + search + `+ Save Preset` + master controls + `SURFACE SHADES` override table) and `Notifications & Save Chime` card (toggles, sound table, import via `rfd`, volume slider, preview). |
@@ -63,7 +63,7 @@
 - Modify: `crates/trophy-daemon/src/ingest.rs:455,489`
 
 **Interfaces:**
-- Produces: `pub const PACMAN_MARK_SVG: &[u8]` in `crates/trophy-ui/src/views/sidebar.rs` (white monochrome Pac-Man silhouette rendered via `gpui::svg().data(...)` with `.text_color(gpui::white())`).
+- Produces: `pub const TROPHY_LOGO_FG_SVG: &[u8]` in `crates/trophy-ui/src/views/sidebar.rs` (the exact verbatim white foreground `<g>` paths — Pac-Man + `TROPHY` — extracted from `packaging/TrophyPacman.svg` on `viewBox="0 0 128 128"`, rendered via `gpui::svg().data(...)` with `.text_color(gpui::white())` inside a `36×36` `theme::active().accent` square).
 
 - [ ] **Step 1: Replace `packaging/trophy.svg`, remove duplicate, and regenerate `packaging/trophy.png`**
 
@@ -71,7 +71,7 @@
 cp packaging/TrophyPacman.svg packaging/trophy.svg && rm packaging/TrophyPacman.svg && rsvg-convert -w 256 -h 256 packaging/trophy.svg -o packaging/trophy.png
 ```
 
-- [ ] **Step 2: Write failing unit test for `PACMAN_MARK_SVG` in `crates/trophy-ui/src/views/sidebar.rs`**
+- [ ] **Step 2: Write failing unit test for `TROPHY_LOGO_FG_SVG` in `crates/trophy-ui/src/views/sidebar.rs`**
 
 ```rust
 #[cfg(test)]
@@ -79,22 +79,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pacman_mark_svg_is_valid_xml_with_viewbox() {
-        let s = std::str::from_utf8(PACMAN_MARK_SVG).expect("utf-8 svg");
-        assert!(s.contains("<svg") && s.contains("viewBox="));
-        assert!(s.contains("<path"));
+    fn trophy_logo_fg_svg_matches_verbatim_artwork() {
+        let s = std::str::from_utf8(TROPHY_LOGO_FG_SVG).expect("utf-8 svg");
+        assert!(s.contains("<svg") && s.contains(r#"viewBox="0 0 128 128""#));
+        assert!(s.contains("M20.24 8.641"), "missing verbatim Pac-Man path");
+        assert!(s.contains("M8.76 25.812"), "missing verbatim TROPHY path");
     }
 }
 ```
 
 - [ ] **Step 3: Run test to verify it fails**
 
-Run: `cargo test -p trophy-ui views::sidebar::tests::pacman_mark_svg_is_valid_xml_with_viewbox`
-Expected: FAIL (`PACMAN_MARK_SVG` not defined).
+Run: `cargo test -p trophy-ui views::sidebar::tests::trophy_logo_fg_svg_matches_verbatim_artwork`
+Expected: FAIL (`TROPHY_LOGO_FG_SVG` not defined).
 
-- [ ] **Step 4: Replace sidebar `"T"` square and add `--icon=trophy` to `notify-send`**
+- [ ] **Step 4: Replace sidebar `"T"` square with verbatim `TROPHY_LOGO_FG_SVG` and add `--icon=trophy` to `notify-send`**
 
-- In `crates/trophy-ui/src/views/sidebar.rs`, define `pub const PACMAN_MARK_SVG: &[u8] = br##"..."##;` containing the single Pac-Man path inside a tight square `viewBox`, and replace `.child("T")` inside the `26×26` blue badge with `svg().data(PACMAN_MARK_SVG).size(px(14.0)).flex_none().text_color(gpui::white())`.
+- In `crates/trophy-ui/src/views/sidebar.rs`, define `pub const TROPHY_LOGO_FG_SVG: &[u8] = br##"..."##;` copied verbatim from the white foreground `<g>` layers of `packaging/TrophyPacman.svg` (dropping only the solid `#0078D4` background `<path>` so the `36×36` rounded-6 container supplies `theme::active().accent`). Render it via `svg().data(TROPHY_LOGO_FG_SVG).size(px(36.0)).flex_none().text_color(gpui::white())`, replacing the old `"T"` placeholder badge (zero custom-drawn Pac-Man geometry).
 - In `crates/trophy-daemon/src/ingest.rs`, add `"--icon=trophy"` to both `notify-send` arg arrays (`notify_clip_saved` and `notify_clip_save_failed`).
 
 - [ ] **Step 5: Verify tests and clippy**
@@ -363,26 +364,30 @@ git commit -m "feat(ui): add native GPUI HSV color picker popover"
 **Interfaces:**
 - Consumes: `trophy_core::models::{BuiltInTheme, ThemeConfig, CustomThemePreset, CustomSound, upsert_custom_theme, delete_custom_theme}`, `trophy_core::sound::{import_custom_sound, resolve_sound_path, play_sound_async, BUILTIN_SOUNDS}`, `crate::theme::{derive_palette, set_active}`, `crate::views::color_picker::{ColorPickerState, ColorPickerTarget, render_color_picker_popover}`
 - Produces:
+  - `pub const PRESET_GRID_COLS: usize = 5;`
+  - `pub fn preset_row_count(total: usize) -> usize`
+  - `pub fn preset_row_slice(row: usize, total: usize) -> std::ops::Range<usize>`
   - `pub fn filter_theme_presets<'a>(query: &str, custom: &'a [CustomThemePreset]) -> (Vec<BuiltInTheme>, Vec<&'a CustomThemePreset>)`
   - `pub fn render_appearance_and_sound(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement`
-  - Draft fields on `SettingsViewState`: `preset_search_draft: String`, `preset_name_draft: String`, `preset_error: Option<String>`, `color_picker: ColorPickerState`
+  - Draft fields on `SettingsViewState`: `preset_search_draft: String`, `preset_name_draft: String`, `preset_error: Option<String>`, `preset_scroll_handle: UniformListScrollHandle`, `color_picker: ColorPickerState`
   - New `SettingsInputField` variants: `PresetSearch`, `PresetName` (wired into existing `Ctrl+A`/backspace/delete/copy/cut/paste/`Esc` handlers in `settings_view.rs`).
 
-- [ ] **Step 1: Write failing unit test `filter_theme_presets_matches_builtin_and_custom_case_insensitively` in `appearance_section.rs`**
+- [ ] **Step 1: Write failing unit tests in `appearance_section.rs`**
 
-Assert empty query returns all 5 built-ins and all custom entries; query `"cyber"` returns `([], [my_cyber_blue])`; query `"DARK"` returns `[VsCodeDark, SlateDark]` (and any custom preset whose name contains `"dark"`).
+- `filter_theme_presets_matches_builtin_and_custom_case_insensitively`: assert empty query returns all 5 built-ins and all custom entries; query `"cyber"` returns `([], [my_cyber_blue])`; query `"DARK"` returns `[VsCodeDark, SlateDark]` (and any custom preset whose name contains `"dark"`).
+- `preset_grid_row_slicing_handles_empty_partial_and_multi_row`: assert `preset_row_count(0) == 0`, `preset_row_count(5) == 1`, `preset_row_count(6) == 2`, `preset_row_count(12) == 3`; assert `preset_row_slice(0, 12) == 0..5`, `preset_row_slice(1, 12) == 5..10`, `preset_row_slice(2, 12) == 10..12`, `preset_row_slice(3, 12) == 12..12`.
 
 - [ ] **Step 2: Run test to verify failure**
 
 Run: `cargo test -p trophy-ui views::appearance_section::tests`
 Expected: FAIL (`appearance_section` not defined).
 
-- [ ] **Step 3: Implement `appearance_section.rs` matching FigCraft `03D` / `03E`**
+- [ ] **Step 3: Implement `appearance_section.rs` matching FigCraft `03D` / `03E` with `uniform_list` culling**
 
 - **`Theme & Surface Shades` card:**
   - Header with `Reset All` button (resets to `BuiltInTheme::VsCodeDark`).
-  - `THEME PRESETS` row with count (`5 built-in · N custom`) and `Search presets…` input (`Ctrl+A`).
-  - Bounded 2-row scrollable container (`h(px(196.0))`, `overflow_y_scroll()`) rendering wrapped 150×82 preset tiles; custom tiles show `CUSTOM` badge + `✕` delete icon (calls `delete_custom_theme`, resets active palette & persists).
+  - `THEME PRESETS` row with count (`5 built-in · N custom`) and `Search presets…` input (`Ctrl+A`). Changing `preset_search_draft` resets `preset_scroll_handle` offset to `0.0`.
+  - Bounded 2-row **virtualized/culled** container (`h(px(196.0))`) using `gpui::uniform_list("settings-theme-presets-grid", preset_row_count(total), ...)` tracking `preset_scroll_handle` (`PRESET_GRID_COLS = 5`, `92px` row height), so off-screen preset rows are **completely culled** and never laid out or painted (matching `library.rs`). Custom tiles show `CUSTOM` badge + `✕` delete icon (calls `delete_custom_theme`, resets active palette & persists).
   - Inline `+ Save Preset` bar (`PresetName` input + button calling `upsert_custom_theme`, shows inline error if empty, persists to SQLite).
   - Master controls row: `Accent Color` quick dots + hex trigger, `Master Surface Tint (Auto-Shade)` hex trigger.
   - `SURFACE SHADES (INDIVIDUAL OVERRIDES)` table (`Canvas`, `Sidebar`, `Cards`, `Controls`) showing `Auto-derived` vs `Custom` badge, hex swatch, `Pick Color` (opens `ColorPickerState` popover), and `Reset` link on custom rows.

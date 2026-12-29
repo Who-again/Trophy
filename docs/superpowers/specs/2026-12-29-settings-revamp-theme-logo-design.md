@@ -57,7 +57,7 @@ All mockups live as new frames in the open **`Trophy Design`** FigCraft document
 - Copy `packaging/TrophyPacman.svg` to `packaging/trophy.svg` (and remove duplicate `packaging/TrophyPacman.svg` once swapped).
 - Render `packaging/trophy.png` at `256×256` via `rsvg-convert -w 256 -h 256 packaging/trophy.svg -o packaging/trophy.png`.
 - Existing packaging targets (`packaging/trophy.desktop` `Icon=trophy`, `packaging/arch/PKGBUILD`, `packaging/aur/PKGBUILD`, `packaging/appimage/build-appimage.sh`) already reference `trophy.svg` and `trophy.png`.
-- Replace the hardcoded `"T"` square in `crates/trophy-ui/src/views/sidebar.rs` with a `26×26` rounded-6 badge filled with `theme::active().accent` containing the clean white Pac-Man mark rendered via `gpui::svg().data(PACMAN_MARK_SVG).size(px(14.0)).flex_none().text_color(gpui::white())`.
+- Replace the hardcoded `"T"` square and wordmark in `crates/trophy-ui/src/views/sidebar.rs` with a `36×36` rounded-6 badge filled with `theme::active().accent` containing the **exact verbatim foreground vector paths from `packaging/TrophyPacman.svg`** (both the Pac-Man path `M20.24 8.641...` and the `TROPHY` path `M8.76 25.812...`, preserving `viewBox="0 0 128 128"` and the exact matrix transforms — zero custom-drawn knockoff Pac-Man) rendered via `gpui::svg().data(TROPHY_LOGO_FG_SVG).size(px(36.0)).flex_none().text_color(gpui::white())`. This keeps 100% fidelity with the user's real logo artwork while adapting the badge background cleanly with their chosen Accent Color (default `#0078D4`).
 - Pass `--icon=trophy` to `notify-send` in `crates/trophy-daemon/src/ingest.rs`.
 
 ### 2. Settings Navigation & Layout
@@ -100,7 +100,7 @@ All mockups live as new frames in the open **`Trophy Design`** FigCraft document
   - Saved in `AppSettings::custom_themes: Vec<CustomThemePreset>` (`{ id, name, config: ThemeConfig }`).
   - Saving with a trimmed name matching an existing custom preset (case-insensitive) updates that preset in place; empty names are rejected cleanly with inline feedback.
   - Deleting the currently active custom preset switches `active_preset_id` to `"vscode_dark"` without losing app stability.
-  - Presets grid renders in a fixed-height 2-row scrollable container (`h(px(196.0))`, `overflow_y_scroll()`) with a compact `Search presets…` filter input in the header.
+  - Presets grid renders in a fixed-height 2-row **virtualized/culled** container (`h(px(196.0))`) using GPUI's `uniform_list` (`PRESET_GRID_COLS = 5`, `UniformListScrollHandle`, matching `library.rs`), so off-screen theme preset rows are never laid out or painted. Includes a compact `Search presets…` filter input in the header that resets the scroll offset on change.
 
 ### 4. Native GPUI HSV Color Picker Popover
 - Reusable `ColorPickerState` supporting `ColorPickerTarget`: `Accent`, `MasterSurface`, `Canvas`, `Sidebar`, `Card`, `Control`.
