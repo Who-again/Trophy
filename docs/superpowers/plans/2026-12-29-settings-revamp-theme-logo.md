@@ -13,6 +13,12 @@
 ## Global Constraints
 
 - All work and commits stay on branch **`dev`** (`origin/dev`) — never commit directly to or merge into `main`.
+- **Borrow-checker-first performance:** Prioritize borrowing (`&str`, `&[T]`, `Copy` IDs/enums/indices, `SharedString::new_static`, references into `app.settings`) over `.clone()` everywhere in new and modified code. Only clone when an owned value is strictly required across a GPUI `'static` listener/async boundary, and even then prefer `Copy` handles/indices or `SharedString` over cloning `String` or `Vec`. Reviewers must flag avoidable `.clone()` calls in render paths, `uniform_list` callbacks, and helpers as Important findings.
+- **4 Light / Bright-Accent / Mixed-Surface Contrast Rules:**
+  1. `on_accent: u32` token on `ThemePalette` (`#FFFFFF` when `relative_luminance(accent) <= 0.45`, `#121212` when `> 0.45`, guaranteed `>= 4.5:1`) for all filled accent buttons (`Start Replay`, `Save Last 30s`, active segmented buttons, `+ Save Preset`) and `TROPHY_LOGO_FG_SVG` inside the accent sidebar badge.
+  2. Per-surface `SurfaceInk` (`primary`, `label`, `secondary`, `muted`, `saved_text`, `Copy`) via `ThemePalette::ink_on(surface_hex)` with `canvas_ink()`, `sidebar_ink()`, `card_ink()`, `control_ink()`, plus `accent_text_on(surface_hex)` so mixed Dark/Light custom surface overrides stay readable (`>= 4.5:1`).
+  3. Always-dark overlays stay white: video viewport HUD overlays (`BG_VIEWPORT`), thumbnail duration/track badges, and `Export to Discord` (`DISCORD_BLURPLE` + white text + white Clyde SVG) remain `gpui::white()` / `#FFFFFF` in both Light and Dark themes.
+  4. `★ Saved` gold contrast: `SAVED_GOLD = 0xCCA700` for border/accent badges and `SAVED_GOLD_TEXT = 0xE5C07B` on dark surfaces; on light surfaces use `ink.saved_text` (`0x9A7200`, `>= 4.5:1`).
 - **Zero new Rust crate dependencies** — reuse `ffmpeg`, `pw-play`, `rfd`, `serde_json`, `rusqlite`, and `gpui`.
 - Preserve semantic indicator colors unchanged across all themes: `SAVED_GOLD = 0xCCA700`, `SAVED_GOLD_TEXT = 0xE5C07B`, `DISCORD_BLURPLE = 0x5865F2`, `DANGER_RED = 0xF14C4C`, `SUCCESS_GREEN = 0x3FB950`.
 - Default `VsCodeDark` palette (accent `#0078D4`, no overrides) must match exact historical hex values (`0x1F1F1F`, `0x181818`, `0x252526`, `0x2D2D2D`, `0x121212`, `0x2B2B2B`, `0x333333`, `0x3C3C3C`, `0xE5E5E5`, `0xCCCCCC`, `0x9D9D9D`, `0x767676`, `0x0078D4`, `0x3794FF`).
@@ -22,7 +28,8 @@
 
 ## Review Focus
 
-1. **Unreadable text contrast on bright/neon custom surface tints** (e.g., `#FFFFFF` or `#FFFF00` master surface tint) → pinned by `derive_palette_ensures_readable_contrast_on_light_and_dark_surfaces` in Task 3.
+1. **Unreadable text contrast on bright/neon custom surface tints, bright accents, and mixed dark/light overrides** (e.g., `#FFFFFF` or `#FFFF00` master surface tint, `#FFEE00` accent, dark canvas + white sidebar) → pinned by `derive_palette_ensures_readable_contrast_on_light_and_dark_surfaces`, `on_accent_flips_for_bright_and_dark_accents`, `ink_on_handles_mixed_dark_and_light_surface_overrides`, and `saved_text_has_readable_contrast_on_light_and_dark_cards` in Task 3.
+6. **Avoidable `.clone()` calls in render paths, `uniform_list` callbacks, and helpers** → prioritize borrowing (`&str`, `&[T]`, `Copy` handles/indices, `SharedString::new_static`) and verify during every task review and final review.
 2. **Upgrading an existing SQLite DB missing new theme/sound keys** → pinned by `load_settings_defaults_missing_theme_and_sound_fields` in Task 2.
 3. **Missing or corrupt custom sound file on disk during clip save** → pinned by `resolve_sound_path_falls_back_when_custom_file_missing` and `play_sound_rejects_unsupported_extensions_and_survives_corrupt_file` in Task 4.
 4. **Empty/whitespace or case-insensitive duplicate custom preset names, and deleting the active custom preset** → pinned by `upsert_custom_theme_validates_and_updates_in_place` and `delete_custom_theme_falls_back_when_active` in Task 2.
@@ -173,7 +180,9 @@ git commit -m "feat(core): add theme config, custom presets, and notification so
 **Interfaces:**
 - Consumes: `trophy_core::models::{BuiltInTheme, ThemeConfig}`
 - Produces in `crate::theme`:
-  - `#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct ThemePalette { pub bg_canvas: u32, pub bg_sidebar: u32, pub bg_card: u32, pub bg_control: u32, pub bg_viewport: u32, pub border_shell: u32, pub border_div: u32, pub border_control: u32, pub text_primary: u32, pub text_label: u32, pub text_secondary: u32, pub text_muted: u32, pub accent: u32, pub accent_text: u32, pub is_light: bool }`
+  - `#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct SurfaceInk { pub primary: u32, pub label: u32, pub secondary: u32, pub muted: u32, pub saved_text: u32 }`
+  - `#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct ThemePalette { pub bg_canvas: u32, pub bg_sidebar: u32, pub bg_card: u32, pub bg_control: u32, pub bg_viewport: u32, pub border_shell: u32, pub border_div: u32, pub border_control: u32, pub text_primary: u32, pub text_label: u32, pub text_secondary: u32, pub text_muted: u32, pub accent: u32, pub accent_text: u32, pub on_accent: u32, pub is_light: bool }`
+  - Methods on `ThemePalette` (`Copy`, zero allocation): `ink_on(surface_hex: u32) -> SurfaceInk`, `canvas_ink(self) -> SurfaceInk`, `sidebar_ink(self) -> SurfaceInk`, `card_ink(self) -> SurfaceInk`, `control_ink(self) -> SurfaceInk`, `accent_text_on(self, surface_hex: u32) -> u32`.
   - Semantic constants preserved verbatim: `DISCORD_BLURPLE`, `SAVED_GOLD`, `SAVED_GOLD_TEXT`, `DANGER_RED`, `SUCCESS_GREEN`, `FONT_UI`, `FONT_MONO`.
   - `pub fn active() -> ThemePalette`
   - `pub fn set_active(palette: ThemePalette)`
@@ -188,6 +197,9 @@ git commit -m "feat(core): add theme config, custom presets, and notification so
 
 - `default_vscode_dark_matches_exact_hex_spec`: `derive_palette(&BuiltInTheme::VsCodeDark.default_config())` equals every exact historical hex (`0x1F1F1F`, `0x181818`, `0x252526`, `0x2D2D2D`, `0x121212`, `0x2B2B2B`, `0x333333`, `0x3C3C3C`, `0xE5E5E5`, `0xCCCCCC`, `0x9D9D9D`, `0x767676`, `0x0078D4`, `0x3794FF`).
 - `derive_palette_ensures_readable_contrast_on_light_and_dark_surfaces`: for `surface_base` in `[0x000000, 0x1F1F1F, 0xFFFFFF, 0xFFFF00, 0x00FFAA]` and `accent` in `[0x0078D4, 0x111111, 0xEEEEEE]`, assert `contrast_ratio(p.text_primary, p.bg_canvas) >= 4.5` and `contrast_ratio(p.accent_text, p.bg_canvas) >= 3.0`.
+- `on_accent_flips_for_bright_and_dark_accents`: assert `derive_palette` produces `on_accent == 0xFFFFFF` for `#0078D4` and `0x121212` for `#FFEE00` / `#FFFFFF`, with `contrast_ratio(p.on_accent, p.accent) >= 4.5` across dark, mid, and bright accents.
+- `ink_on_handles_mixed_dark_and_light_surface_overrides`: Dark canvas (`#1F1F1F`) + white sidebar override (`#FFFFFF`) yields light ink on canvas (`contrast >= 4.5`), dark ink + `saved_text == 0x9A7200` (`contrast >= 4.5`) on sidebar, and vice versa for Light canvas (`#F5F5F5`) + dark sidebar override (`#12151E`).
+- `saved_text_has_readable_contrast_on_light_and_dark_cards`: verify `contrast_ratio(p.card_ink().saved_text, p.bg_card) >= 4.5` for both `VsCodeDark` and `LightModern`.
 - `derive_palette_respects_individual_surface_overrides`: overriding `sidebar_override: Some(0x12151E)` sets `bg_sidebar == 0x12151E` while `bg_canvas`, `bg_card`, and `bg_control` remain auto-derived.
 - `hsv_rgb_and_hex_round_trips`: verify `0x0078D4` → HSV → RGB within ±1 per channel; `parse_hex_color("#0078d4") == Some(0x0078D4)`, `parse_hex_color("bad") == None`, `generate_shades(0x0078D4)[2] == 0x0078D4`.
 
@@ -200,8 +212,11 @@ Expected: FAIL (missing `ThemePalette`, `derive_palette`, HSV/contrast helpers).
 
 - Keep `thread_local! { static ACTIVE_PALETTE: Cell<ThemePalette> = Cell::new(ThemePalette::vscode_dark()); }`.
 - Special-case exact `BuiltInTheme::VsCodeDark.default_config()` surface/text/border tokens so historical Trophy look is 100% pixel-identical, while deriving all other tints/overrides smoothly via RGB mixing + luminance check (`is_light = relative_luminance(canvas) > 0.45`).
-- In `derive_palette`, brighten/darken `accent_text` in small steps until `contrast_ratio(accent_text, bg_canvas) >= 4.5` (falling back to dark/light extreme if needed).
-- Replace `theme::BG_*`, `theme::BORDER_*`, `theme::TEXT_*`, `theme::ACCENT_BLUE`, and `theme::ACCENT_BLUE_TEXT` across `app.rs`, `sidebar.rs`, `library.rs`, `player_view.rs`, and `settings_view.rs` with `let p = theme::active();` reads.
+- In `derive_palette`, compute `on_accent` from `relative_luminance(accent)` (`0xFFFFFF` if `<= 0.45`, else `0x121212`), and brighten/darken `accent_text` in small steps until `contrast_ratio(accent_text, bg_canvas) >= 4.5` (falling back to dark/light extreme if needed). Expose `ink_on(surface_hex)`, `canvas_ink()`, `sidebar_ink()`, `card_ink()`, `control_ink()`, and `accent_text_on(surface_hex)`.
+- Replace `theme::BG_*`, `theme::BORDER_*`, `theme::TEXT_*`, `theme::ACCENT_BLUE`, and `theme::ACCENT_BLUE_TEXT` across `app.rs`, `sidebar.rs`, `library.rs`, `player_view.rs`, and `settings_view.rs` with `let p = theme::active();` reads:
+  - Filled accent buttons (`Start Replay`, `Save Last 30s`, active segmented buttons, `+ Save Preset`) and `sidebar.rs`'s `TROPHY_LOGO_FG_SVG` use `theme::color(p.on_accent)`.
+  - Sidebar/card/control text uses `p.sidebar_ink()`, `p.card_ink()`, `p.control_ink()`, `p.canvas_ink()`, and `p.accent_text_on(...)` so mixed dark/light overrides stay readable, and `★ Saved` text on light surfaces uses `ink.saved_text` (`0x9A7200`).
+  - Always-dark overlays (video viewport HUD, thumbnail duration/track badges, `Export to Discord` label & Clyde SVG on `DISCORD_BLURPLE`) remain `gpui::white()` / `#FFFFFF`.
 - Call `theme::set_active(theme::derive_palette(&settings.theme));` inside `TrophyApp::new`.
 
 - [ ] **Step 4: Run tests and clippy**
