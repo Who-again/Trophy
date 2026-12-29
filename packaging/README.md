@@ -68,17 +68,17 @@ The AUR `PKGBUILD` tracks tagged GitHub releases (`https://github.com/Who-again/
    ```
 
 ### Updating for Future Releases
-1. Bump version in the repo, commit, tag (e.g. `v0.1.2`), and push to GitHub:
+1. Bump version in the repo, commit, tag (e.g. `v1.0.0`), and push to GitHub:
    ```bash
-   git push origin main v0.1.2
+   git push origin main v1.0.0
    ```
-2. In your `trophy-clipper` AUR clone, update `pkgver=0.1.2` (reset `pkgrel=1`), then:
+2. In your `trophy-clipper` AUR clone, update `pkgver=1.0.0` (reset `pkgrel=1`), then:
    ```bash
    updpkgsums
    makepkg --printsrcinfo > .SRCINFO
    makepkg -si
    git add PKGBUILD .SRCINFO
-   git commit -m "Update to 0.1.2"
+   git commit -m "Update to 1.0.0"
    git push
    ```
 3. Everyone (including you) updates via:
@@ -120,13 +120,13 @@ The resulting file is written to `target/appimage/Trophy-<version>-<arch>.AppIma
 ### Usage
 ```bash
 # Launch the desktop UI
-./Trophy-0.1.2-x86_64.AppImage
+./Trophy-1.0.0-x86_64.AppImage
 
 # Run daemon / CLI commands via the same AppImage
-./Trophy-0.1.2-x86_64.AppImage daemon
-./Trophy-0.1.2-x86_64.AppImage clip
-./Trophy-0.1.2-x86_64.AppImage toggle
-./Trophy-0.1.2-x86_64.AppImage status
+./Trophy-1.0.0-x86_64.AppImage daemon
+./Trophy-1.0.0-x86_64.AppImage clip
+./Trophy-1.0.0-x86_64.AppImage toggle
+./Trophy-1.0.0-x86_64.AppImage status
 ```
 
 When running from an AppImage, Trophy uses the `$APPIMAGE` path for spawning the daemon/UI and registering Hyprland keybinds so binds stay valid after restarting the app.
