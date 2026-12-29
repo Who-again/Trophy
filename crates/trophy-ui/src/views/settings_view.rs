@@ -1,8 +1,10 @@
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
-    deferred, div, prelude::*, px, AnyElement, Context, FontWeight, KeyDownEvent, Modifiers,
-    MouseButton, Window,
+    deferred, div, prelude::*, px, AnyElement, Bounds, Context, FontWeight, KeyDownEvent,
+    Modifiers, MouseButton, Pixels, UniformListScrollHandle, Window,
 };
 use trophy_core::encoder_probe::{self, EncoderAvailability};
 use trophy_core::hyprland::parse_keybind;
@@ -18,6 +20,8 @@ use crate::app::{
     format_keybind_parts, status_banner_style, BannerKind, StatusBanner, TrophyApp,
 };
 use crate::theme;
+use crate::views::appearance_section;
+use crate::views::color_picker::ColorPickerState;
 use crate::views::library::render_banner;
 use crate::views::sidebar::encoder_display_name;
 
@@ -143,9 +147,16 @@ pub enum SettingsInputField {
     MaxStorageGb,
     MaxAgeDays,
     DiscordLimitMb,
+    PresetSearch,
+    PresetName,
 }
 
-#[derive(Default)]
+impl SettingsInputField {
+    fn is_text_field(self) -> bool {
+        matches!(self, Self::ClipsDir | Self::PresetSearch | Self::PresetName)
+    }
+}
+
 pub struct SettingsViewState {
     pub active_category: SettingsCategory,
     pub highlighted_setting_id: Option<&'static str>,
@@ -165,8 +176,53 @@ pub struct SettingsViewState {
     pub max_gb_draft: String,
     pub max_days_draft: String,
     pub discord_mb_draft: String,
+    pub preset_search_draft: String,
+    pub preset_name_draft: String,
+    pub preset_error: Option<String>,
+    pub preset_scroll_handle: UniformListScrollHandle,
+    pub color_picker: ColorPickerState,
+    pub chime_volume_dragging: bool,
+    pub chime_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub sound_browse_busy: bool,
+    pub sound_error: Option<String>,
     pub browse_busy: bool,
     pub save_error: Option<String>,
+}
+
+impl Default for SettingsViewState {
+    fn default() -> Self {
+        Self {
+            active_category: SettingsCategory::default(),
+            highlighted_setting_id: None,
+            encoders: Vec::new(),
+            desktop_sinks: Vec::new(),
+            mic_sources: Vec::new(),
+            hardware_loaded: false,
+            hardware_loading: false,
+            audio_probe_error: None,
+            open_dropdown: None,
+            capturing_keybind: None,
+            keybind_error: None,
+            focused_input: None,
+            input_selected_all: false,
+            clips_dir_draft: String::new(),
+            clips_dir_dirty: false,
+            max_gb_draft: String::new(),
+            max_days_draft: String::new(),
+            discord_mb_draft: String::new(),
+            preset_search_draft: String::new(),
+            preset_name_draft: String::new(),
+            preset_error: None,
+            preset_scroll_handle: UniformListScrollHandle::new(),
+            color_picker: ColorPickerState::default(),
+            chime_volume_dragging: false,
+            chime_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            sound_browse_busy: false,
+            sound_error: None,
+            browse_busy: false,
+            save_error: None,
+        }
+    }
 }
 
 impl SettingsViewState {
@@ -195,6 +251,8 @@ impl SettingsViewState {
             SettingsInputField::MaxStorageGb => &mut self.max_gb_draft,
             SettingsInputField::MaxAgeDays => &mut self.max_days_draft,
             SettingsInputField::DiscordLimitMb => &mut self.discord_mb_draft,
+            SettingsInputField::PresetSearch => &mut self.preset_search_draft,
+            SettingsInputField::PresetName => &mut self.preset_name_draft,
         }
     }
 }
@@ -298,6 +356,8 @@ pub fn select_category(
     app.settings_state.open_dropdown = None;
     app.settings_state.capturing_keybind = None;
     app.settings_state.keybind_error = None;
+    app.settings_state.color_picker.close();
+    app.settings_state.chime_volume_dragging = false;
     app.settings_state.highlighted_setting_id = None;
     app.settings_state.active_category = category;
     cx.notify();
@@ -307,6 +367,8 @@ pub fn on_enter_settings(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
     app.settings_state.open_dropdown = None;
     app.settings_state.capturing_keybind = None;
     app.settings_state.keybind_error = None;
+    app.settings_state.color_picker.close();
+    app.settings_state.chime_volume_dragging = false;
     app.settings_state.focused_input = None;
     app.settings_state.input_selected_all = false;
     app.settings_state.highlighted_setting_id = None;
@@ -321,6 +383,8 @@ pub fn on_enter_settings(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
 pub fn on_leave_settings(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
     app.settings_state.open_dropdown = None;
     app.settings_state.capturing_keybind = None;
+    app.settings_state.color_picker.close();
+    app.settings_state.chime_volume_dragging = false;
     app.settings_state.focused_input = None;
     app.settings_state.input_selected_all = false;
     app.settings_state.highlighted_setting_id = None;
@@ -411,7 +475,7 @@ pub fn refresh_hardware_info(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
     .detach();
 }
 
-fn persist_settings(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
+pub(crate) fn persist_settings(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
     match app.db.save_settings(&app.settings) {
         Ok(()) => {
             app.settings_state.save_error = None;
@@ -505,6 +569,9 @@ fn commit_input_field(
                     cx.notify();
                 }
             }
+        }
+        SettingsInputField::PresetSearch | SettingsInputField::PresetName => {
+            cx.notify();
         }
     }
 }
@@ -690,6 +757,14 @@ fn reset_input_draft(app: &mut TrophyApp, field: SettingsInputField) {
         SettingsInputField::DiscordLimitMb => {
             app.settings_state.discord_mb_draft = app.settings.discord_limit_mb.to_string();
         }
+        SettingsInputField::PresetSearch => {
+            app.settings_state.preset_search_draft.clear();
+            appearance_section::reset_preset_scroll(&app.settings_state.preset_scroll_handle);
+        }
+        SettingsInputField::PresetName => {
+            app.settings_state.preset_name_draft.clear();
+            app.settings_state.preset_error = None;
+        }
     }
 }
 
@@ -707,7 +782,7 @@ pub fn handle_key_down(
         match resolve_settings_escape(
             app.settings_state.capturing_keybind.is_some(),
             false, // search_open (Task 8)
-            false, // picker_open (Task 6)
+            app.settings_state.color_picker.open.is_some(),
             app.settings_state.open_dropdown.is_some(),
             app.settings_state.focused_input.is_some(),
         ) {
@@ -717,7 +792,12 @@ pub fn handle_key_down(
                 cx.notify();
                 return true;
             }
-            SettingsEscapeAction::CloseSearch | SettingsEscapeAction::ClosePicker => {
+            SettingsEscapeAction::CloseSearch => {
+                return true;
+            }
+            SettingsEscapeAction::ClosePicker => {
+                app.settings_state.color_picker.close();
+                cx.notify();
                 return true;
             }
             SettingsEscapeAction::CloseDropdown => {
@@ -760,39 +840,54 @@ pub fn handle_key_down(
         return true;
     }
 
+    // 2.5. Color picker popover text inputs / Enter commit.
+    if app.settings_state.color_picker.open.is_some()
+        && (app.settings_state.color_picker.focused_input.is_some() || ks.key == "enter")
+    {
+        if let Some(update) = app.settings_state.color_picker.handle_key_down(event, cx) {
+            appearance_section::apply_color_picker_update(app, update, cx);
+        }
+        return true;
+    }
+
     // 3. Focused text/numeric inputs.
     let Some(field) = app.settings_state.focused_input else {
         return false;
     };
 
+    let has_ctrl = ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform;
+    let is_text = field.is_text_field();
+
     match ks.key.as_str() {
         "enter" => {
             app.settings_state.focused_input = None;
             app.settings_state.input_selected_all = false;
-            commit_input_field(app, field, cx);
+            if field == SettingsInputField::PresetName {
+                appearance_section::save_custom_preset_from_draft(app, cx);
+            } else {
+                commit_input_field(app, field, cx);
+            }
         }
-        "a" if ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
+        "a" if has_ctrl => {
             let mut selected = app.settings_state.input_selected_all;
             let non_empty = !app.settings_state.draft_mut(field).is_empty();
             apply_text_select_all(if non_empty { "x" } else { "" }, &mut selected);
             app.settings_state.input_selected_all = selected;
             cx.notify();
         }
-        "c" if ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
+        "c" if has_ctrl => {
             if app.settings_state.input_selected_all {
                 let text = app.settings_state.draft_mut(field).clone();
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
         }
-        "x" if ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
+        "x" if has_ctrl => {
             if app.settings_state.input_selected_all {
                 let text = app.settings_state.draft_mut(field).clone();
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 let mut selected = app.settings_state.input_selected_all;
-                if apply_text_backspace(app.settings_state.draft_mut(field), &mut selected)
-                    && field == SettingsInputField::ClipsDir
-                {
-                    app.settings_state.clips_dir_dirty = true;
+                if apply_text_backspace(app.settings_state.draft_mut(field), &mut selected) {
+                    on_settings_field_edited(app, field);
                 }
                 app.settings_state.input_selected_all = selected;
                 cx.notify();
@@ -811,8 +906,8 @@ pub fn handle_key_down(
             let mut selected = app.settings_state.input_selected_all;
             let changed = apply_text_backspace(app.settings_state.draft_mut(field), &mut selected);
             app.settings_state.input_selected_all = selected;
-            if changed && field == SettingsInputField::ClipsDir {
-                app.settings_state.clips_dir_dirty = true;
+            if changed {
+                on_settings_field_edited(app, field);
             }
             if changed || was_selected {
                 cx.notify();
@@ -823,41 +918,37 @@ pub fn handle_key_down(
             let mut selected = app.settings_state.input_selected_all;
             let changed = apply_text_delete(app.settings_state.draft_mut(field), &mut selected);
             app.settings_state.input_selected_all = selected;
-            if changed && field == SettingsInputField::ClipsDir {
-                app.settings_state.clips_dir_dirty = true;
+            if changed {
+                on_settings_field_edited(app, field);
             }
             if changed || was_selected {
                 cx.notify();
             }
         }
-        "space" if field == SettingsInputField::ClipsDir
-            && !ks.modifiers.control
-            && !ks.modifiers.alt
-            && !ks.modifiers.platform =>
-        {
+        "space" if is_text && !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
             let mut selected = app.settings_state.input_selected_all;
-            apply_text_insert(&mut app.settings_state.clips_dir_draft, &mut selected, " ");
+            apply_text_insert(app.settings_state.draft_mut(field), &mut selected, " ");
             app.settings_state.input_selected_all = selected;
-            app.settings_state.clips_dir_dirty = true;
+            on_settings_field_edited(app, field);
             cx.notify();
         }
-        "v" if ks.modifiers.control => {
+        "v" if has_ctrl => {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                let cleaned: String = if field == SettingsInputField::ClipsDir {
+                let cleaned: String = if is_text {
                     text.replace(['\r', '\n'], "")
                 } else {
                     text.chars().filter(|c| c.is_ascii_digit()).collect()
                 };
                 if !cleaned.is_empty() {
-                    if field == SettingsInputField::ClipsDir {
+                    if is_text {
                         let mut selected = app.settings_state.input_selected_all;
                         apply_text_insert(
-                            &mut app.settings_state.clips_dir_draft,
+                            app.settings_state.draft_mut(field),
                             &mut selected,
                             &cleaned,
                         );
                         app.settings_state.input_selected_all = selected;
-                        app.settings_state.clips_dir_dirty = true;
+                        on_settings_field_edited(app, field);
                     } else {
                         let mut selected = app.settings_state.input_selected_all;
                         let draft = app.settings_state.draft_mut(field);
@@ -886,11 +977,11 @@ pub fn handle_key_down(
                 .filter(|s| !s.is_empty() && s.chars().all(|c| !c.is_control()))
                 .or_else(|| (ks.key.len() == 1).then_some(ks.key.as_str()));
             if let Some(ch) = raw_text {
-                if field == SettingsInputField::ClipsDir {
+                if is_text {
                     let mut selected = app.settings_state.input_selected_all;
-                    apply_text_insert(&mut app.settings_state.clips_dir_draft, &mut selected, ch);
+                    apply_text_insert(app.settings_state.draft_mut(field), &mut selected, ch);
                     app.settings_state.input_selected_all = selected;
-                    app.settings_state.clips_dir_dirty = true;
+                    on_settings_field_edited(app, field);
                     cx.notify();
                 } else if ch.chars().all(|c| c.is_ascii_digit()) {
                     let mut selected = app.settings_state.input_selected_all;
@@ -911,6 +1002,19 @@ pub fn handle_key_down(
         }
     }
     true
+}
+
+fn on_settings_field_edited(app: &mut TrophyApp, field: SettingsInputField) {
+    match field {
+        SettingsInputField::ClipsDir => app.settings_state.clips_dir_dirty = true,
+        SettingsInputField::PresetSearch => {
+            appearance_section::reset_preset_scroll(&app.settings_state.preset_scroll_handle);
+        }
+        SettingsInputField::PresetName => app.settings_state.preset_error = None,
+        SettingsInputField::MaxStorageGb
+        | SettingsInputField::MaxAgeDays
+        | SettingsInputField::DiscordLimitMb => {}
+    }
 }
 
 pub fn render_settings(
@@ -955,11 +1059,15 @@ pub fn render_settings(
             render_compression_card(app, cx),
             render_discord_export_card(app, cx),
         ],
-        SettingsCategory::AppearanceSound => vec![render_appearance_sound_placeholder_card()],
+        SettingsCategory::AppearanceSound => {
+            vec![appearance_section::render_appearance_and_sound(app, cx)]
+        }
     };
+    let picker_open = app.settings_state.color_picker.open.is_some();
 
     div()
         .id("settings-root")
+        .relative()
         .flex_1()
         .h_full()
         .min_w_0()
@@ -970,10 +1078,14 @@ pub fn render_settings(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
                 let had_dropdown = this.settings_state.open_dropdown.take().is_some();
+                let had_picker = this.settings_state.color_picker.open.is_some();
+                if had_picker {
+                    this.settings_state.color_picker.close();
+                }
                 let had_focus = this.settings_state.focused_input.is_some();
                 if had_focus {
                     commit_pending_if_focused(this, cx);
-                } else if had_dropdown {
+                } else if had_dropdown || had_picker {
                     cx.notify();
                 }
             }),
@@ -1114,6 +1226,19 @@ pub fn render_settings(
                         .children(active_cards),
                 ),
         )
+        .when(picker_open, |el| {
+            el.child(
+                deferred(
+                    div()
+                        .absolute()
+                        .top(px(72.0))
+                        .right(px(24.0))
+                        .occlude()
+                        .child(appearance_section::render_color_picker_overlay(app, cx)),
+                )
+                .with_priority(2),
+            )
+        })
         .into_any_element()
 }
 
@@ -2229,23 +2354,7 @@ fn render_discord_export_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> A
     .into_any_element()
 }
 
-fn render_appearance_sound_placeholder_card() -> AnyElement {
-    let card_ink = theme::active().card_ink();
-    settings_card(
-        "Appearance & Sound",
-        "Themes, tonal surface shades, and save notification chimes",
-    )
-    .child(
-        div()
-            .id("settings-appearance-sound-placeholder")
-            .text_size(px(12.0))
-            .text_color(theme::color(card_ink.muted))
-            .child("Theme presets, tonal surface overrides, and notification sound controls will appear here."),
-    )
-    .into_any_element()
-}
-
-fn commit_pending_if_focused(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
+pub(crate) fn commit_pending_if_focused(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
     app.settings_state.input_selected_all = false;
     if let Some(prev) = app.settings_state.focused_input.take() {
         commit_input_field(app, prev, cx);
@@ -2263,7 +2372,7 @@ fn toggle_dropdown(app: &mut TrophyApp, dropdown: SettingsDropdown, cx: &mut Con
     cx.notify();
 }
 
-fn settings_card(title: &'static str, subtitle: &'static str) -> gpui::Div {
+pub(crate) fn settings_card(title: &'static str, subtitle: &'static str) -> gpui::Div {
     let p = theme::active();
     let card_ink = p.card_ink();
     div()
@@ -2320,7 +2429,7 @@ fn field_hint(text: &'static str) -> AnyElement {
         .into_any_element()
 }
 
-fn card_divider() -> AnyElement {
+pub(crate) fn card_divider() -> AnyElement {
     let p = theme::active();
     div()
         .h(px(1.0))
@@ -2370,7 +2479,7 @@ fn segmented_button(
         .into_any_element()
 }
 
-fn toggle_row(
+pub(crate) fn toggle_row(
     id: &'static str,
     label: &'static str,
     description: &'static str,

@@ -1,3 +1,4 @@
+pub mod appearance_section;
 pub mod color_picker;
 pub mod library;
 pub mod player_view;

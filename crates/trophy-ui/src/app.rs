@@ -19,7 +19,7 @@ use crate::daemon_client::DaemonClient;
 use crate::library_pages::LibraryPageCache;
 use crate::theme;
 use crate::thumbnail_cache::{LruThumbnailCache, DEFAULT_THUMBNAIL_CACHE_CAPACITY};
-use crate::views::{library, player_view, settings_view, sidebar};
+use crate::views::{appearance_section, library, player_view, settings_view, sidebar};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
@@ -1436,6 +1436,8 @@ impl TrophyApp {
     ) {
         if matches!(self.route, Route::Player(_)) {
             player_view::handle_mouse_move(self, event, cx);
+        } else if matches!(self.route, Route::Settings) {
+            appearance_section::handle_mouse_move(self, event, cx);
         }
     }
 
@@ -1447,6 +1449,8 @@ impl TrophyApp {
     ) {
         if matches!(self.route, Route::Player(_)) {
             player_view::handle_mouse_up(self, cx);
+        } else if matches!(self.route, Route::Settings) {
+            appearance_section::handle_mouse_up(self, cx);
         }
     }
 }
