@@ -441,6 +441,21 @@ pub fn format_notify_duration(duration_secs: f64) -> String {
     }
 }
 
+fn notify_saved_args(body: &str) -> [&str; 5] {
+    ["--app-name=Trophy", "--icon=trophy", "--", "Clip saved", body]
+}
+
+fn notify_save_failed_args(body: &str) -> [&str; 6] {
+    [
+        "--app-name=Trophy",
+        "--icon=trophy",
+        "--urgency=critical",
+        "--",
+        "Clip save failed",
+        body,
+    ]
+}
+
 /// Sends a desktop notification and/or plays a save chime without failing if desktop tools are absent.
 pub fn notify_clip_saved(game_name: &str, duration_secs: f64, notify: bool, chime: bool) {
     if notify {
@@ -453,7 +468,7 @@ pub fn notify_clip_saved(game_name: &str, duration_secs: f64, notify: bool, chim
         // Wait inside a short thread so we neither block the caller nor leave zombie processes.
         thread::spawn(move || {
             let _ = Command::new("notify-send")
-                .args(["--app-name=Trophy", "--", "Clip saved", &body])
+                .args(notify_saved_args(&body))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -487,13 +502,7 @@ pub fn notify_clip_save_failed(reason: &str, notify: bool) {
     };
     thread::spawn(move || {
         let _ = Command::new("notify-send")
-            .args([
-                "--app-name=Trophy",
-                "--urgency=critical",
-                "--",
-                "Clip save failed",
-                &body,
-            ])
+            .args(notify_save_failed_args(&body))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -759,6 +768,27 @@ mod tests {
         assert_eq!(format_notify_duration(29.96), "30s");
         assert_eq!(format_notify_duration(-2.0), "0s");
         assert_eq!(format_notify_duration(f64::NAN), "0s");
+        assert_eq!(
+            notify_saved_args("CS2 (30s)"),
+            [
+                "--app-name=Trophy",
+                "--icon=trophy",
+                "--",
+                "Clip saved",
+                "CS2 (30s)"
+            ]
+        );
+        assert_eq!(
+            notify_save_failed_args("disk full"),
+            [
+                "--app-name=Trophy",
+                "--icon=trophy",
+                "--urgency=critical",
+                "--",
+                "Clip save failed",
+                "disk full"
+            ]
+        );
         notify_clip_saved("CS2", 30.0, false, false);
         notify_clip_save_failed("disk full", false);
     }

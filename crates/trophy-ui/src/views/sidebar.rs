@@ -1,5 +1,5 @@
 use gpui::{
-    div, prelude::*, px, AnyElement, Context, FontWeight, IntoElement, MouseButton, Window,
+    div, prelude::*, px, svg, AnyElement, Context, FontWeight, IntoElement, MouseButton, Window,
 };
 use trophy_core::ipc::DaemonRequest;
 use trophy_core::models::Encoder;
@@ -11,6 +11,8 @@ use crate::theme;
 
 const SIDEBAR_WIDTH: f32 = 260.0;
 const BYTES_PER_GB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+pub const TROPHY_LOGO_FG_SVG: &[u8] = br##"<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg"><g><g clip-path="url(#clip1)"><path transform="matrix(0.258819 0.965926 -0.965926 0.258819 32.663 89)" d="M20.24 8.641C20.898 12.951 18.738 17.203 14.868 19.212C10.998 21.221 6.278 20.542 3.132 17.523C-0.015 14.504 -0.889 9.816 0.958 5.867C2.806 1.917 6.964 -0.418 11.298 0.062L10.178 10.178Z" fill="#FFFFFF"/></g><g clip-path="url(#clip1)"><path transform="matrix(1 0 0 1 31 95)" d="M8.76 25.812L5.088 25.812L5.088 11.724L0.456 11.724L0.456 8.676L13.392 8.676L13.392 11.724L8.76 11.724ZM21.148 8.676Q27.844 8.676 27.844 13.668Q27.844 15.42 26.956 16.524Q26.068 17.628 24.748 18.252L29.62 25.812L25.42 25.812L21.604 19.236L19.564 19.236L19.564 25.812L15.892 25.812L15.892 8.676ZM21.076 11.532L19.564 11.532L19.564 16.404L21.076 16.404Q22.54 16.404 23.332 15.804Q24.124 15.204 24.124 13.836Q24.124 12.684 23.392 12.108Q22.66 11.532 21.076 11.532ZM47.242 17.22Q47.242 19.884 46.366 21.864Q45.49 23.844 43.69 24.948Q41.89 26.052 39.082 26.052Q36.298 26.052 34.486 24.948Q32.674 23.844 31.798 21.852Q30.922 19.86 30.922 17.196Q30.922 14.556 31.798 12.576Q32.674 10.596 34.486 9.504Q36.298 8.412 39.106 8.412Q41.89 8.412 43.702 9.504Q45.514 10.596 46.378 12.576Q47.242 14.556 47.242 17.22ZM34.786 17.22Q34.786 19.908 35.806 21.432Q36.826 22.956 39.082 22.956Q41.386 22.956 42.382 21.432Q43.378 19.908 43.378 17.22Q43.378 14.532 42.382 12.996Q41.386 11.46 39.106 11.46Q36.826 11.46 35.806 12.996Q34.786 14.532 34.786 17.22ZM56.002 8.676Q59.314 8.676 60.898 10.056Q62.482 11.436 62.482 13.956Q62.482 15.468 61.858 16.788Q61.234 18.108 59.782 18.924Q58.33 19.74 55.858 19.74L54.298 19.74L54.298 25.812L50.626 25.812L50.626 8.676ZM55.882 11.676L54.298 11.676L54.298 16.716L55.522 16.716Q57.034 16.716 57.91 16.116Q58.786 15.516 58.786 14.076Q58.786 12.924 58.078 12.3Q57.37 11.676 55.882 11.676ZM79.692 25.812L76.068 25.812L76.068 18.42L69.276 18.42L69.276 25.812L65.652 25.812L65.652 8.676L69.276 8.676L69.276 15.396L76.068 15.396L76.068 8.676L79.692 8.676ZM89.356 15.852L92.884 8.676L96.868 8.676L91.204 19.14L91.204 25.812L87.508 25.812L87.508 19.26L81.844 8.676L85.828 8.676Z" fill="#FFFFFF"/></g></g><defs><clipPath id="clip1"><path d="M0 0L128 0L128 128L0 128Z"/></clipPath></defs></svg>"##;
 
 pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<TrophyApp>) -> AnyElement {
     let total_count = app.stats.total_count;
@@ -68,28 +70,19 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                 .border_color(theme::color(theme::BORDER_SHELL))
                 .child(
                     div()
+                        .size(px(36.0))
+                        .rounded(px(6.0))
+                        .overflow_hidden()
+                        .bg(theme::color(theme::ACCENT_BLUE))
                         .flex()
                         .items_center()
-                        .gap_2p5()
+                        .justify_center()
                         .child(
-                            div()
-                                .size(px(26.0))
-                                .rounded(px(6.0))
-                                .bg(theme::color(theme::ACCENT_BLUE))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_sm()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme::color(theme::TEXT_PRIMARY))
-                                .child("T"),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme::color(theme::TEXT_PRIMARY))
-                                .child("TROPHY"),
+                            svg()
+                                .data(TROPHY_LOGO_FG_SVG)
+                                .size(px(36.0))
+                                .flex_none()
+                                .text_color(gpui::white()),
                         ),
                 )
                 .child(
@@ -524,5 +517,18 @@ pub fn encoder_display_name(encoder: Encoder) -> &'static str {
         Encoder::NvencHevc => "NVENC HEVC",
         Encoder::NvencAv1 => "NVENC AV1",
         Encoder::X264 => "x264 (CPU)",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trophy_logo_fg_svg_matches_verbatim_artwork() {
+        let s = std::str::from_utf8(TROPHY_LOGO_FG_SVG).expect("utf-8 svg");
+        assert!(s.contains("<svg") && s.contains(r#"viewBox="0 0 128 128""#));
+        assert!(s.contains("M20.24 8.641"), "missing verbatim Pac-Man path");
+        assert!(s.contains("M8.76 25.812"), "missing verbatim TROPHY path");
     }
 }
