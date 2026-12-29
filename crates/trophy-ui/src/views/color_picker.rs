@@ -278,15 +278,11 @@ impl ColorPickerState {
                 Some(ColorPickerUpdate::Committed(hex))
             }
             "tab" => {
-                let next = if ks.modifiers.shift {
-                    field.prev()
-                } else {
-                    field.next()
-                };
-                self.focused_input = Some(next);
-                self.selected_all = !self.draft(next).is_empty();
+                let update = self
+                    .tab_focus(ks.modifiers.shift)
+                    .map(ColorPickerUpdate::Changed);
                 cx.notify();
-                None
+                update
             }
             "a" if has_ctrl => {
                 let mut selected = self.selected_all;
@@ -314,7 +310,7 @@ impl ColorPickerState {
                 }
                 None
             }
-            "v" if ks.modifiers.control => {
+            "v" if has_ctrl => {
                 let pasted = cx.read_from_clipboard().and_then(|item| item.text())?;
                 let update = self.apply_draft_insert(field, &pasted);
                 cx.notify();
@@ -364,6 +360,16 @@ impl ColorPickerState {
         }
     }
 
+    pub fn tab_focus(&mut self, reverse: bool) -> Option<u32> {
+        let field = self.focused_input?;
+        let before = self.current_hex();
+        let committed = self.commit_focused_draft(field);
+        let next = if reverse { field.prev() } else { field.next() };
+        self.focused_input = Some(next);
+        self.selected_all = !self.draft(next).is_empty();
+        (committed != before).then_some(committed)
+    }
+
     pub fn apply_draft_insert(&mut self, field: PickerInputField, incoming: &str) -> Option<u32> {
         let mut selected = self.selected_all;
         let max_len: usize = match field {
@@ -381,38 +387,36 @@ impl ColorPickerState {
             return None;
         }
 
-        let cleaned: String = match field {
-            PickerInputField::Hex => incoming
-                .chars()
-                .filter(|c| c.is_ascii_hexdigit() || *c == '#')
-                .take(remaining)
-                .collect(),
-            PickerInputField::R | PickerInputField::G | PickerInputField::B => incoming
-                .chars()
-                .filter(|c| c.is_ascii_digit())
-                .take(remaining)
-                .collect(),
-        };
+        let mut cleaned = String::with_capacity(remaining);
+        match field {
+            PickerInputField::Hex => {
+                let base_is_empty = selected || self.hex_draft.is_empty();
+                for ch in incoming.chars() {
+                    if cleaned.len() >= remaining {
+                        break;
+                    }
+                    if ch.is_ascii_hexdigit() || (ch == '#' && base_is_empty && cleaned.is_empty()) {
+                        cleaned.push(ch);
+                    }
+                }
+            }
+            PickerInputField::R | PickerInputField::G | PickerInputField::B => {
+                for ch in incoming.chars() {
+                    if cleaned.len() >= remaining {
+                        break;
+                    }
+                    if ch.is_ascii_digit() {
+                        cleaned.push(ch);
+                    }
+                }
+            }
+        }
 
         if cleaned.is_empty() {
             return None;
         }
 
-        if field == PickerInputField::Hex {
-            let base_is_empty = selected || self.hex_draft.is_empty();
-            let filtered: String = cleaned
-                .chars()
-                .enumerate()
-                .filter(|(idx, ch)| *ch != '#' || (base_is_empty && *idx == 0))
-                .map(|(_, ch)| ch)
-                .collect();
-            if filtered.is_empty() {
-                return None;
-            }
-            apply_text_insert(&mut self.hex_draft, &mut selected, &filtered);
-        } else {
-            apply_text_insert(self.draft_mut(field), &mut selected, &cleaned);
-        }
+        apply_text_insert(self.draft_mut(field), &mut selected, &cleaned);
         self.selected_all = selected;
         self.try_apply_draft(field)
     }
@@ -485,21 +489,18 @@ impl ColorPickerState {
             }
             PickerInputField::R | PickerInputField::G | PickerInputField::B => {
                 let current = self.current_hex();
-                let r = self
-                    .r_draft
-                    .parse::<u32>()
-                    .map(|v| v.min(255))
-                    .unwrap_or((current >> 16) & 0xFF);
-                let g = self
-                    .g_draft
-                    .parse::<u32>()
-                    .map(|v| v.min(255))
-                    .unwrap_or((current >> 8) & 0xFF);
-                let b = self
-                    .b_draft
-                    .parse::<u32>()
-                    .map(|v| v.min(255))
-                    .unwrap_or(current & 0xFF);
+                let mut r = (current >> 16) & 0xFF;
+                let mut g = (current >> 8) & 0xFF;
+                let mut b = current & 0xFF;
+                if let Ok(value) = self.draft(field).parse::<u32>() {
+                    let clamped = value.min(255);
+                    match field {
+                        PickerInputField::R => r = clamped,
+                        PickerInputField::G => g = clamped,
+                        PickerInputField::B => b = clamped,
+                        PickerInputField::Hex => unreachable!(),
+                    }
+                }
                 let next = (r << 16) | (g << 8) | b;
                 self.set_from_hex(next);
                 next
@@ -1152,5 +1153,61 @@ mod tests {
         let committed = state.commit_focused_draft(PickerInputField::R);
         assert_eq!((committed >> 16) & 0xFF, 255);
         assert_eq!(state.r_draft, "255");
+    }
+
+    #[test]
+    fn hex_paste_ignores_duplicate_and_misplaced_hashes_before_truncating() {
+        let mut state = ColorPickerState::default();
+        state.open_for(ColorPickerTarget::Accent, 0x0078D4);
+        state.focus_input(PickerInputField::Hex);
+
+        state.selected_all = true;
+        assert_eq!(
+            state.apply_draft_insert(PickerInputField::Hex, "##3FB950"),
+            Some(0x3FB950)
+        );
+        assert_eq!(state.hex_draft, "#3FB950");
+
+        state.selected_all = true;
+        assert_eq!(
+            state.apply_draft_insert(PickerInputField::Hex, "#12#3456"),
+            Some(0x123456)
+        );
+        assert_eq!(state.hex_draft, "#123456");
+    }
+
+    #[test]
+    fn tab_commits_or_reverts_departing_field_and_enter_ignores_stale_unfocused_drafts() {
+        // R="999" -> Tab to G commits/clamps R immediately; Enter on G keeps G intact.
+        let mut state = ColorPickerState::default();
+        state.open_for(ColorPickerTarget::Accent, 0x0078D4);
+        state.focus_input(PickerInputField::R);
+        state.selected_all = true;
+        assert_eq!(state.apply_draft_insert(PickerInputField::R, "999"), None);
+        assert_eq!(state.r_draft, "999");
+        let tab_update = state.tab_focus(false);
+        assert_eq!(tab_update, Some(0xFF78D4));
+        assert_eq!(state.focused_input, Some(PickerInputField::G));
+        assert!(state.selected_all);
+        assert_eq!(state.r_draft, "255");
+        assert_eq!(state.commit_focused_draft(PickerInputField::G), 0xFF78D4);
+
+        // Unfocused stale r_draft is never committed when committing G.
+        let mut stale = ColorPickerState::default();
+        stale.open_for(ColorPickerTarget::Accent, 0x0078D4);
+        stale.r_draft = "999".to_string();
+        stale.focus_input(PickerInputField::G);
+        assert_eq!(stale.commit_focused_draft(PickerInputField::G), 0x0078D4);
+        assert_eq!(stale.r_draft, "0");
+
+        // Invalid partial HEX="#12" -> Tab reverts HEX cleanly to the current color.
+        let mut hex_state = ColorPickerState::default();
+        hex_state.open_for(ColorPickerTarget::Accent, 0x0078D4);
+        hex_state.focus_input(PickerInputField::Hex);
+        hex_state.hex_draft = "#12".to_string();
+        assert_eq!(hex_state.tab_focus(false), None);
+        assert_eq!(hex_state.focused_input, Some(PickerInputField::R));
+        assert!(hex_state.selected_all);
+        assert_eq!(hex_state.hex_draft, "#0078D4");
     }
 }
