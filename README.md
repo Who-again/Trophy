@@ -1,7 +1,13 @@
-# Trophy
-
-Trophy is a UI wrapper that's written in rust for Gpu Screen Recorder, it's main purpose is for recording/clipping desktop/gaming footages without having to use a heavy recorder such as OBS.
-(quick note: if im being honest the only reason i vibecoded this is because there are barely any medal alternatives on linux)
+<div align="center">
+  <img width="256" height="256" alt="trophy" src="https://github.com/user-attachments/assets/0b3ac9ab-912d-445d-b101-24c9c1941fe3" />
+  <h1>
+    Trophy
+  </h1>
+  <p1>
+    Trophy is a UI wrapper that's written in rust for Gpu Screen Recorder, it's main purpose is for recording/clipping desktop/gaming footages without having to use a heavy recorder such as OBS.
+    (quick note: if im being honest the only reason i vibecoded this is because there are barely any medal alternatives on linux)
+  </p1>
+</div>
 
 ---
 
