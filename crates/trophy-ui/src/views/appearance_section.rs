@@ -46,9 +46,23 @@ pub fn filter_theme_presets<'a>(
     query: &str,
     custom: &'a [CustomThemePreset],
 ) -> (Vec<BuiltInTheme>, Vec<&'a CustomThemePreset>) {
+    let (builtins, indexed_custom) = filter_theme_presets_indexed(query, custom);
+    (
+        builtins,
+        indexed_custom.into_iter().map(|(_, preset)| preset).collect(),
+    )
+}
+
+pub fn filter_theme_presets_indexed<'a>(
+    query: &str,
+    custom: &'a [CustomThemePreset],
+) -> (Vec<BuiltInTheme>, Vec<(usize, &'a CustomThemePreset)>) {
     let needle = query.trim().to_ascii_lowercase();
     if needle.is_empty() {
-        return (BuiltInTheme::ALL.to_vec(), custom.iter().collect());
+        return (
+            BuiltInTheme::ALL.to_vec(),
+            custom.iter().enumerate().collect(),
+        );
     }
 
     let builtins = BuiltInTheme::ALL
@@ -57,7 +71,8 @@ pub fn filter_theme_presets<'a>(
         .collect();
     let matched_custom = custom
         .iter()
-        .filter(|preset| preset.name.to_ascii_lowercase().contains(&needle))
+        .enumerate()
+        .filter(|(_, preset)| preset.name.to_ascii_lowercase().contains(&needle))
         .collect();
     (builtins, matched_custom)
 }
@@ -154,11 +169,10 @@ pub fn apply_color_picker_update(
 }
 
 pub fn save_custom_preset_from_draft(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
-    let name = app.settings_state.preset_name_draft.clone();
     match upsert_custom_theme(
         &mut app.settings.custom_themes,
         &mut app.settings.theme_preset_id,
-        &name,
+        &app.settings_state.preset_name_draft,
         app.settings.theme,
     ) {
         Ok(_) => {
@@ -333,11 +347,15 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
     let sidebar_accent_text = p.accent_text_on(p.bg_sidebar);
 
     let custom_count = app.settings.custom_themes.len();
-    let (matched_builtins, matched_custom) = filter_theme_presets(
+    let (matched_builtins, matched_custom) = filter_theme_presets_indexed(
         &app.settings_state.preset_search_draft,
         &app.settings.custom_themes,
     );
-    let total_presets = matched_builtins.len() + matched_custom.len();
+    let matched_custom_indices: Vec<usize> = matched_custom
+        .into_iter()
+        .map(|(orig_idx, _)| orig_idx)
+        .collect();
+    let total_presets = matched_builtins.len() + matched_custom_indices.len();
     let row_count = preset_row_count(total_presets);
     let scroll_handle = app.settings_state.preset_scroll_handle.clone();
     let entity = cx.entity().clone();
@@ -468,6 +486,7 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                             cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.settings_state.open_dropdown = None;
+                                this.settings_state.color_picker.close();
                                 this.settings_state.capturing_keybind = None;
                                 if this.settings_state.focused_input
                                     != Some(SettingsInputField::PresetSearch)
@@ -571,11 +590,8 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                             row_count,
                             move |range: Range<usize>, _window, cx| {
                                 entity.update(cx, |this, cx| {
-                                    let (builtins, custom_matches) = filter_theme_presets(
-                                        &this.settings_state.preset_search_draft,
-                                        &this.settings.custom_themes,
-                                    );
-                                    let total = builtins.len() + custom_matches.len();
+                                    let total =
+                                        matched_builtins.len() + matched_custom_indices.len();
                                     let mut rows = Vec::with_capacity(range.len());
 
                                     for row_ix in range {
@@ -584,8 +600,8 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                                             Vec::with_capacity(PRESET_GRID_COLS);
 
                                         for idx in slice {
-                                            if idx < builtins.len() {
-                                                let builtin = builtins[idx];
+                                            if idx < matched_builtins.len() {
+                                                let builtin = matched_builtins[idx];
                                                 let is_active =
                                                     this.settings.theme_preset_id == builtin.id();
                                                 cells.push(render_builtin_preset_tile(
@@ -596,13 +612,10 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                                                     cx,
                                                 ));
                                             } else {
-                                                let custom_match =
-                                                    custom_matches[idx - builtins.len()];
-                                                let Some(orig_idx) = this
-                                                    .settings
-                                                    .custom_themes
-                                                    .iter()
-                                                    .position(|c| std::ptr::eq(c, custom_match))
+                                                let orig_idx = matched_custom_indices
+                                                    [idx - matched_builtins.len()];
+                                                let Some(custom_match) =
+                                                    this.settings.custom_themes.get(orig_idx)
                                                 else {
                                                     continue;
                                                 };
@@ -682,6 +695,7 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                                     cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.settings_state.open_dropdown = None;
+                                        this.settings_state.color_picker.close();
                                         this.settings_state.capturing_keybind = None;
                                         if this.settings_state.focused_input
                                             != Some(SettingsInputField::PresetName)
@@ -1911,6 +1925,37 @@ mod tests {
         );
         assert_eq!(matched_custom.len(), 1);
         assert_eq!(matched_custom[0].id, "custom:dark_emerald");
+    }
+
+    #[test]
+    fn filter_theme_presets_indexed_preserves_original_indices() {
+        let custom = vec![
+            make_custom("custom:my_cyber_blue", "My Cyber Blue"),
+            make_custom("custom:dark_emerald", "Dark Emerald"),
+            make_custom("custom:nord_dark", "Nord Dark"),
+        ];
+
+        let (builtins, matched) = filter_theme_presets_indexed("", &custom);
+        assert_eq!(builtins, BuiltInTheme::ALL.to_vec());
+        let indices: Vec<usize> = matched.iter().map(|(i, _)| *i).collect();
+        assert_eq!(indices, vec![0, 1, 2]);
+
+        let (builtins, matched) = filter_theme_presets_indexed("emerald", &custom);
+        assert!(builtins.is_empty());
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].0, 1);
+        assert_eq!(matched[0].1.id, "custom:dark_emerald");
+
+        let (builtins, matched) = filter_theme_presets_indexed("DARK", &custom);
+        assert_eq!(
+            builtins,
+            vec![BuiltInTheme::VsCodeDark, BuiltInTheme::SlateDark]
+        );
+        let pairs: Vec<(usize, &str)> = matched.iter().map(|(i, p)| (*i, p.id.as_str())).collect();
+        assert_eq!(
+            pairs,
+            vec![(1, "custom:dark_emerald"), (2, "custom:nord_dark")]
+        );
     }
 
     #[test]

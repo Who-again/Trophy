@@ -841,9 +841,12 @@ pub fn handle_key_down(
     }
 
     // 2.5. Color picker popover text inputs / Enter commit.
-    if app.settings_state.color_picker.open.is_some()
-        && (app.settings_state.color_picker.focused_input.is_some() || ks.key == "enter")
-    {
+    if should_route_key_to_color_picker(
+        app.settings_state.color_picker.open.is_some(),
+        app.settings_state.color_picker.focused_input.is_some(),
+        app.settings_state.focused_input.is_some(),
+        ks.key.as_str(),
+    ) {
         if let Some(update) = app.settings_state.color_picker.handle_key_down(event, cx) {
             appearance_section::apply_color_picker_update(app, update, cx);
         }
@@ -1002,6 +1005,15 @@ pub fn handle_key_down(
         }
     }
     true
+}
+
+pub(crate) fn should_route_key_to_color_picker(
+    picker_open: bool,
+    picker_input_focused: bool,
+    settings_input_focused: bool,
+    key: &str,
+) -> bool {
+    picker_open && !settings_input_focused && (picker_input_focused || key == "enter")
 }
 
 fn on_settings_field_edited(app: &mut TrophyApp, field: SettingsInputField) {
@@ -3181,5 +3193,22 @@ mod tests {
             resolve_settings_escape(false, false, false, false, true),
             SettingsEscapeAction::UnfocusInput
         );
+    }
+
+    #[test]
+    fn color_picker_key_routing_never_hijacks_focused_settings_input() {
+        // Picker closed: never routes.
+        assert!(!should_route_key_to_color_picker(false, true, false, "enter"));
+        assert!(!should_route_key_to_color_picker(false, false, false, "a"));
+
+        // Settings input focused (e.g. PresetSearch/PresetName): never hijacks keys or Enter.
+        assert!(!should_route_key_to_color_picker(true, true, true, "a"));
+        assert!(!should_route_key_to_color_picker(true, true, true, "enter"));
+        assert!(!should_route_key_to_color_picker(true, false, true, "enter"));
+
+        // Picker open and no settings input focused: routes when picker input is focused or Enter.
+        assert!(should_route_key_to_color_picker(true, true, false, "a"));
+        assert!(should_route_key_to_color_picker(true, false, false, "enter"));
+        assert!(!should_route_key_to_color_picker(true, false, false, "a"));
     }
 }
