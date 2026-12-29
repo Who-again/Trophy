@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use gpui::{
-    container_query, deferred, div, prelude::*, px, AnyElement, Context, FontWeight, KeyDownEvent,
-    Modifiers, MouseButton, Window,
+    deferred, div, prelude::*, px, AnyElement, Context, FontWeight, KeyDownEvent, Modifiers,
+    MouseButton, Window,
 };
 use trophy_core::encoder_probe::{self, EncoderAvailability};
 use trophy_core::hyprland::parse_keybind;
@@ -47,6 +47,80 @@ const DISCORD_LIMIT_OPTIONS: [(u32, &str); 4] = [
     (500, "500 MB"),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsCategory {
+    #[default]
+    RecordingVideo,
+    Audio,
+    Keybinds,
+    StorageExport,
+    AppearanceSound,
+}
+
+impl SettingsCategory {
+    pub const ALL: [SettingsCategory; 5] = [
+        Self::RecordingVideo,
+        Self::Audio,
+        Self::Keybinds,
+        Self::StorageExport,
+        Self::AppearanceSound,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RecordingVideo => "Recording & Video",
+            Self::Audio => "Audio",
+            Self::Keybinds => "Keybinds",
+            Self::StorageExport => "Storage & Export",
+            Self::AppearanceSound => "Appearance & Sound",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Self::RecordingVideo => {
+                "Rolling replay buffer, capture resolution, and hardware encoders"
+            }
+            Self::Audio => "Independent PipeWire desktop and microphone audio tracks",
+            Self::Keybinds => "Live Hyprland IPC global shortcuts",
+            Self::StorageExport => "Background compression, auto-pruning, and Discord export limit",
+            Self::AppearanceSound => "Themes, tonal surface shades, and save notification chimes",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsEscapeAction {
+    CancelCapture,
+    CloseSearch,
+    ClosePicker,
+    CloseDropdown,
+    UnfocusInput,
+    ExitToLibrary,
+}
+
+pub fn resolve_settings_escape(
+    capturing_keybind: bool,
+    search_open: bool,
+    picker_open: bool,
+    dropdown_open: bool,
+    input_focused: bool,
+) -> SettingsEscapeAction {
+    if capturing_keybind {
+        SettingsEscapeAction::CancelCapture
+    } else if search_open {
+        SettingsEscapeAction::CloseSearch
+    } else if picker_open {
+        SettingsEscapeAction::ClosePicker
+    } else if dropdown_open {
+        SettingsEscapeAction::CloseDropdown
+    } else if input_focused {
+        SettingsEscapeAction::UnfocusInput
+    } else {
+        SettingsEscapeAction::ExitToLibrary
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsDropdown {
     Resolution,
@@ -73,6 +147,8 @@ pub enum SettingsInputField {
 
 #[derive(Default)]
 pub struct SettingsViewState {
+    pub active_category: SettingsCategory,
+    pub highlighted_setting_id: Option<&'static str>,
     pub encoders: Vec<EncoderAvailability>,
     pub desktop_sinks: Vec<AudioDevice>,
     pub mic_sources: Vec<AudioDevice>,
@@ -213,12 +289,27 @@ fn is_non_bindable_key(key: &str) -> bool {
     )
 }
 
+pub fn select_category(
+    app: &mut TrophyApp,
+    category: SettingsCategory,
+    cx: &mut Context<TrophyApp>,
+) {
+    commit_pending_if_focused(app, cx);
+    app.settings_state.open_dropdown = None;
+    app.settings_state.capturing_keybind = None;
+    app.settings_state.keybind_error = None;
+    app.settings_state.highlighted_setting_id = None;
+    app.settings_state.active_category = category;
+    cx.notify();
+}
+
 pub fn on_enter_settings(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
     app.settings_state.open_dropdown = None;
     app.settings_state.capturing_keybind = None;
     app.settings_state.keybind_error = None;
     app.settings_state.focused_input = None;
     app.settings_state.input_selected_all = false;
+    app.settings_state.highlighted_setting_id = None;
     app.settings_state.clips_dir_dirty = false;
     app.settings_state.sync_drafts_from_settings(&app.settings);
 
@@ -232,6 +323,7 @@ pub fn on_leave_settings(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
     app.settings_state.capturing_keybind = None;
     app.settings_state.focused_input = None;
     app.settings_state.input_selected_all = false;
+    app.settings_state.highlighted_setting_id = None;
     commit_all_drafts(app, cx);
 }
 
@@ -583,6 +675,24 @@ fn open_clips_dir_picker(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
     .detach();
 }
 
+fn reset_input_draft(app: &mut TrophyApp, field: SettingsInputField) {
+    match field {
+        SettingsInputField::ClipsDir => {
+            app.settings_state.clips_dir_draft = app.settings.clips_dir.clone();
+            app.settings_state.clips_dir_dirty = false;
+        }
+        SettingsInputField::MaxStorageGb => {
+            app.settings_state.max_gb_draft = app.settings.max_unsaved_gb.to_string();
+        }
+        SettingsInputField::MaxAgeDays => {
+            app.settings_state.max_days_draft = app.settings.max_unsaved_days.to_string();
+        }
+        SettingsInputField::DiscordLimitMb => {
+            app.settings_state.discord_mb_draft = app.settings.discord_limit_mb.to_string();
+        }
+    }
+}
+
 pub fn handle_key_down(
     app: &mut TrophyApp,
     event: &KeyDownEvent,
@@ -590,14 +700,47 @@ pub fn handle_key_down(
 ) -> bool {
     let ks = &event.keystroke;
 
-    // 1. Keybind click-to-capture mode takes highest priority.
-    if let Some(target) = app.settings_state.capturing_keybind {
-        if ks.key == "escape" && !ks.modifiers.modified() {
-            app.settings_state.capturing_keybind = None;
-            app.settings_state.keybind_error = None;
-            cx.notify();
-            return true;
+    // 1. Escape unwinds active overlays/inputs in strict priority order.
+    if ks.key == "escape"
+        && !(app.settings_state.capturing_keybind.is_some() && ks.modifiers.modified())
+    {
+        match resolve_settings_escape(
+            app.settings_state.capturing_keybind.is_some(),
+            false, // search_open (Task 8)
+            false, // picker_open (Task 6)
+            app.settings_state.open_dropdown.is_some(),
+            app.settings_state.focused_input.is_some(),
+        ) {
+            SettingsEscapeAction::CancelCapture => {
+                app.settings_state.capturing_keybind = None;
+                app.settings_state.keybind_error = None;
+                cx.notify();
+                return true;
+            }
+            SettingsEscapeAction::CloseSearch | SettingsEscapeAction::ClosePicker => {
+                return true;
+            }
+            SettingsEscapeAction::CloseDropdown => {
+                app.settings_state.open_dropdown = None;
+                cx.notify();
+                return true;
+            }
+            SettingsEscapeAction::UnfocusInput => {
+                if let Some(field) = app.settings_state.focused_input.take() {
+                    app.settings_state.input_selected_all = false;
+                    reset_input_draft(app, field);
+                }
+                cx.notify();
+                return true;
+            }
+            SettingsEscapeAction::ExitToLibrary => {
+                return false;
+            }
         }
+    }
+
+    // 2. Keybind click-to-capture mode consumes all other keys.
+    if let Some(target) = app.settings_state.capturing_keybind {
         match format_captured_keystroke(&ks.modifiers, &ks.key) {
             Some(combo) => {
                 set_keybind(app, target, combo, cx);
@@ -617,39 +760,12 @@ pub fn handle_key_down(
         return true;
     }
 
-    // 2. Escape closes open dropdown menus.
-    if ks.key == "escape" && app.settings_state.open_dropdown.is_some() {
-        app.settings_state.open_dropdown = None;
-        cx.notify();
-        return true;
-    }
-
     // 3. Focused text/numeric inputs.
     let Some(field) = app.settings_state.focused_input else {
         return false;
     };
 
     match ks.key.as_str() {
-        "escape" => {
-            app.settings_state.focused_input = None;
-            app.settings_state.input_selected_all = false;
-            match field {
-                SettingsInputField::ClipsDir => {
-                    app.settings_state.clips_dir_draft = app.settings.clips_dir.clone();
-                    app.settings_state.clips_dir_dirty = false;
-                }
-                SettingsInputField::MaxStorageGb => {
-                    app.settings_state.max_gb_draft = app.settings.max_unsaved_gb.to_string();
-                }
-                SettingsInputField::MaxAgeDays => {
-                    app.settings_state.max_days_draft = app.settings.max_unsaved_days.to_string();
-                }
-                SettingsInputField::DiscordLimitMb => {
-                    app.settings_state.discord_mb_draft = app.settings.discord_limit_mb.to_string();
-                }
-            }
-            cx.notify();
-        }
         "enter" => {
             app.settings_state.focused_input = None;
             app.settings_state.input_selected_all = false;
@@ -827,10 +943,20 @@ pub fn render_settings(
         )
     };
 
-    let recording_card = render_recording_card(app, cx);
-    let keybinds_card = render_keybinds_card(app, cx);
-    let audio_card = render_audio_card(app, cx);
-    let compression_card = render_compression_card(app, cx);
+    let active_category = app.settings_state.active_category;
+    let active_cards: Vec<AnyElement> = match active_category {
+        SettingsCategory::RecordingVideo => vec![
+            render_replay_capture_card(app, cx),
+            render_video_encoding_card(app, cx),
+        ],
+        SettingsCategory::Audio => vec![render_audio_card(app, cx)],
+        SettingsCategory::Keybinds => vec![render_keybinds_card(app, cx)],
+        SettingsCategory::StorageExport => vec![
+            render_compression_card(app, cx),
+            render_discord_export_card(app, cx),
+        ],
+        SettingsCategory::AppearanceSound => vec![render_appearance_sound_placeholder_card()],
+    };
 
     div()
         .id("settings-root")
@@ -893,86 +1019,105 @@ pub fn render_settings(
                 .gap_4()
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
-                        .items_baseline()
-                        .gap_3()
+                        .flex_col()
+                        .justify_center()
+                        .gap_0p5()
                         .child(
                             div()
-                                .text_lg()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::color(canvas_ink.primary))
-                                .child("Settings"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme::color(canvas_ink.secondary))
-                                .child("Applied immediately to daemon & Hyprland"),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("settings-autosave-pill")
-                        .px_3()
-                        .py_1()
-                        .rounded_full()
-                        .bg(theme::with_alpha(status_pill_color, 0.14))
-                        .border_1()
-                        .border_color(theme::with_alpha(status_pill_color, 0.45))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .size(px(7.0))
-                                .rounded_full()
-                                .bg(theme::color(status_pill_color)),
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme::color(canvas_ink.secondary))
+                                        .child("Settings"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .text_color(theme::color(canvas_ink.muted))
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(15.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme::color(canvas_ink.primary))
+                                        .child(active_category.label()),
+                                ),
                         )
                         .child(
                             div()
                                 .text_size(px(11.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme::color(status_pill_color))
-                                .child(status_pill_text),
+                                .text_color(theme::color(canvas_ink.secondary))
+                                .text_ellipsis()
+                                .child(active_category.subtitle()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        // Placeholder slot for Ctrl+K settings search trigger (wired in Task 8).
+                        .child(div().id("settings-search-trigger-slot"))
+                        .child(
+                            div()
+                                .id("settings-autosave-pill")
+                                .px_3()
+                                .py_1()
+                                .rounded_full()
+                                .bg(theme::with_alpha(status_pill_color, 0.14))
+                                .border_1()
+                                .border_color(theme::with_alpha(status_pill_color, 0.45))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .size(px(7.0))
+                                        .rounded_full()
+                                        .bg(theme::color(status_pill_color)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme::color(status_pill_color))
+                                        .child(status_pill_text),
+                                ),
                         ),
                 ),
         )
-        // Scrollable 2x2 card grid
+        // Centered single-column scrollable layout (max 880px)
         .child(
             div()
+                .id("settings-scroll")
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .child(container_query(move |container_size, _window, _cx| {
-                    let cols: u16 = if container_size.width >= px(920.0) {
-                        2
-                    } else {
-                        1
-                    };
-
+                .overflow_y_scroll()
+                .p_6()
+                .child(
                     div()
-                        .id("settings-scroll")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .p_6()
-                        .child(
-                            div()
-                                .grid()
-                                .grid_cols(cols)
-                                .gap_5()
-                                .w_full()
-                                .items_start()
-                                .child(recording_card)
-                                .child(keybinds_card)
-                                .child(audio_card)
-                                .child(compression_card),
-                        )
-                })),
+                        .mx_auto()
+                        .w_full()
+                        .max_w(px(880.0))
+                        .flex()
+                        .flex_col()
+                        .gap_5()
+                        .children(active_cards),
+                ),
         )
         .into_any_element()
 }
 
-fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
+fn render_replay_capture_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
     let p = theme::active();
     let replay_len = app.settings.replay_length_secs;
     let resolution = app.settings.resolution;
@@ -982,29 +1127,13 @@ fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyEle
         .map(|(_, label)| *label)
         .unwrap_or("Monitor Default");
     let fps = app.settings.fps;
-    let selected_encoder = app.settings.encoder;
-    let encoder_label = encoder_display_name(selected_encoder);
-    let selected_encoder_warning = app
-        .settings_state
-        .encoder_availability(selected_encoder)
-        .and_then(|entry| (!entry.available).then_some(entry.reason.as_deref()).flatten());
-
-    let selected_discord_encoder = app.settings.discord_export_encoder;
-    let discord_encoder_label = encoder_display_name(selected_discord_encoder);
-    let selected_discord_encoder_warning = app
-        .settings_state
-        .encoder_availability(selected_discord_encoder)
-        .and_then(|entry| (!entry.available).then_some(entry.reason.as_deref()).flatten());
 
     let res_open = app.settings_state.open_dropdown == Some(SettingsDropdown::Resolution);
     let fps_open = app.settings_state.open_dropdown == Some(SettingsDropdown::Fps);
-    let enc_open = app.settings_state.open_dropdown == Some(SettingsDropdown::Encoder);
-    let discord_enc_open =
-        app.settings_state.open_dropdown == Some(SettingsDropdown::DiscordExportEncoder);
 
     settings_card(
-        "Recording & Encoder",
-        "Rolling replay buffer and hardware video encoding",
+        "Replay Buffer & Capture",
+        "Rolling replay buffer and capture resolution settings",
     )
     // Replay Buffer Length
     .child(
@@ -1146,6 +1275,46 @@ fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyEle
                     ),
             ),
     )
+    .child(card_divider())
+    // Start replay on launch toggle
+    .child(toggle_row(
+        "toggle-start-on-launch",
+        "Start replay automatically on launch",
+        "Keep OFF to minimize idle GPU power draw",
+        app.settings.start_replay_on_launch,
+        cx.listener(|this, _, _, cx| {
+            commit_pending_if_focused(this, cx);
+            this.settings.start_replay_on_launch = !this.settings.start_replay_on_launch;
+            persist_settings(this, cx);
+        }),
+    ))
+    .into_any_element()
+}
+
+fn render_video_encoding_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
+    let p = theme::active();
+    let selected_encoder = app.settings.encoder;
+    let encoder_label = encoder_display_name(selected_encoder);
+    let selected_encoder_warning = app
+        .settings_state
+        .encoder_availability(selected_encoder)
+        .and_then(|entry| (!entry.available).then_some(entry.reason.as_deref()).flatten());
+
+    let selected_discord_encoder = app.settings.discord_export_encoder;
+    let discord_encoder_label = encoder_display_name(selected_discord_encoder);
+    let selected_discord_encoder_warning = app
+        .settings_state
+        .encoder_availability(selected_discord_encoder)
+        .and_then(|entry| (!entry.available).then_some(entry.reason.as_deref()).flatten());
+
+    let enc_open = app.settings_state.open_dropdown == Some(SettingsDropdown::Encoder);
+    let discord_enc_open =
+        app.settings_state.open_dropdown == Some(SettingsDropdown::DiscordExportEncoder);
+
+    settings_card(
+        "Video Encoding",
+        "Hardware video encoding for recording and Discord exports",
+    )
     // Video Encoder
     .child(
         field_group("Video Encoder")
@@ -1248,19 +1417,6 @@ fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyEle
                 }
             })),
     )
-    .child(card_divider())
-    // Start replay on launch toggle
-    .child(toggle_row(
-        "toggle-start-on-launch",
-        "Start replay automatically on launch",
-        "Keep OFF to minimize idle GPU power draw",
-        app.settings.start_replay_on_launch,
-        cx.listener(|this, _, _, cx| {
-            commit_pending_if_focused(this, cx);
-            this.settings.start_replay_on_launch = !this.settings.start_replay_on_launch;
-            persist_settings(this, cx);
-        }),
-    ))
     .into_any_element()
 }
 
@@ -1397,7 +1553,7 @@ fn render_keybinds_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElem
     let toggle_kb = app.settings.toggle_replay_keybind.as_str();
 
     settings_card(
-        "Global Keybinds (Hyprland)",
+        "Global Keybinds",
         "Click Record, then press a key or combo",
     )
     // Live IPC callout
@@ -1464,29 +1620,6 @@ fn render_keybinds_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElem
                 .child(err.to_string()),
         )
     })
-    .child(card_divider())
-    .child(toggle_row(
-        "toggle-notify-on-save",
-        "Desktop notification on save",
-        "Show active game and duration via libnotify",
-        app.settings.notify_on_save,
-        cx.listener(|this, _, _, cx| {
-            commit_pending_if_focused(this, cx);
-            this.settings.notify_on_save = !this.settings.notify_on_save;
-            persist_settings(this, cx);
-        }),
-    ))
-    .child(toggle_row(
-        "toggle-chime-on-save",
-        "Confirmation chime on save",
-        "Play a subtle audio cue via pw-play",
-        app.settings.chime_on_save,
-        cx.listener(|this, _, _, cx| {
-            commit_pending_if_focused(this, cx);
-            this.settings.chime_on_save = !this.settings.chime_on_save;
-            persist_settings(this, cx);
-        }),
-    ))
     .into_any_element()
 }
 
@@ -1515,8 +1648,8 @@ fn render_audio_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
     let mic_open = app.settings_state.open_dropdown == Some(SettingsDropdown::MicAudio);
 
     settings_card(
-        "Audio Separation (PipeWire)",
-        "Independent desktop and microphone tracks inside .mkv",
+        "Audio Separation",
+        "Independent PipeWire desktop and microphone tracks inside .mkv",
     )
     .child(toggle_row(
         "toggle-separate-audio",
@@ -1771,9 +1904,6 @@ fn render_compression_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyE
     let max_gb_focused = app.settings_state.focused_input == Some(SettingsInputField::MaxStorageGb);
     let max_days_focused = app.settings_state.focused_input == Some(SettingsInputField::MaxAgeDays);
     let input_selected_all = app.settings_state.input_selected_all;
-    let discord_limit = app.settings.discord_limit_mb;
-    let discord_focused =
-        app.settings_state.focused_input == Some(SettingsInputField::DiscordLimitMb);
 
     settings_card(
         "Compression & Auto-Pruning",
@@ -1812,64 +1942,6 @@ fn render_compression_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyE
                     )
                 })),
         ),
-    )
-    // Discord export size: presets plus a custom value
-    .child(
-        field_group("Discord Copy Size Limit")
-            .child(div().flex().items_center().gap_2().children(
-                DISCORD_LIMIT_OPTIONS.into_iter().map(|(mb, label)| {
-                    segmented_button(
-                        format!("discord-limit-{mb}"),
-                        label.to_string(),
-                        mb == discord_limit,
-                        cx.listener(move |this, _, _, cx| {
-                            // Drop any half-typed custom value; the preset wins.
-                            if this.settings_state.focused_input
-                                == Some(SettingsInputField::DiscordLimitMb)
-                            {
-                                this.settings_state.focused_input = None;
-                                this.settings_state.input_selected_all = false;
-                            }
-                            commit_pending_if_focused(this, cx);
-                            this.settings_state.open_dropdown = None;
-                            set_discord_limit(this, mb, cx);
-                        }),
-                    )
-                }),
-            ))
-            .child(div().flex().child(numeric_input_group(
-                "discord-limit-mb",
-                "Custom (MB)",
-                &app.settings_state.discord_mb_draft,
-                discord_focused,
-                discord_focused && input_selected_all,
-                "1 to 1000. Free Discord accounts allow 20 MB.",
-                cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.settings_state.open_dropdown = None;
-                    this.settings_state.capturing_keybind = None;
-                    if this.settings_state.focused_input
-                        != Some(SettingsInputField::DiscordLimitMb)
-                    {
-                        commit_pending_if_focused(this, cx);
-                        this.settings_state.focused_input =
-                            Some(SettingsInputField::DiscordLimitMb);
-                    }
-                    this.settings_state.input_selected_all = false;
-                    this.search_focus.focus(window, cx);
-                    cx.notify();
-                }),
-                cx.listener(|this, _, _, cx| {
-                    commit_pending_if_focused(this, cx);
-                    let mb = this.settings.discord_limit_mb.saturating_sub(1);
-                    set_discord_limit(this, mb, cx);
-                }),
-                cx.listener(|this, _, _, cx| {
-                    commit_pending_if_focused(this, cx);
-                    let mb = this.settings.discord_limit_mb.saturating_add(1);
-                    set_discord_limit(this, mb, cx);
-                }),
-            ))),
     )
     // Clips Directory + Browse
     .child(
@@ -2087,6 +2159,88 @@ fn render_compression_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyE
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme::color(card_ink.saved_text))
             .child("★ Saved clips are always skipped"),
+    )
+    .into_any_element()
+}
+
+fn render_discord_export_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
+    let input_selected_all = app.settings_state.input_selected_all;
+    let discord_limit = app.settings.discord_limit_mb;
+    let discord_focused =
+        app.settings_state.focused_input == Some(SettingsInputField::DiscordLimitMb);
+
+    settings_card(
+        "Discord Copy Size Limit",
+        "Target file size ceiling when exporting clips to Discord",
+    )
+    .child(
+        field_group("Size Presets").child(div().flex().items_center().gap_2().children(
+            DISCORD_LIMIT_OPTIONS.into_iter().map(|(mb, label)| {
+                segmented_button(
+                    format!("discord-limit-{mb}"),
+                    label.to_string(),
+                    mb == discord_limit,
+                    cx.listener(move |this, _, _, cx| {
+                        // Drop any half-typed custom value; the preset wins.
+                        if this.settings_state.focused_input
+                            == Some(SettingsInputField::DiscordLimitMb)
+                        {
+                            this.settings_state.focused_input = None;
+                            this.settings_state.input_selected_all = false;
+                        }
+                        commit_pending_if_focused(this, cx);
+                        this.settings_state.open_dropdown = None;
+                        set_discord_limit(this, mb, cx);
+                    }),
+                )
+            }),
+        )),
+    )
+    .child(div().flex().child(numeric_input_group(
+        "discord-limit-mb",
+        "Custom (MB)",
+        &app.settings_state.discord_mb_draft,
+        discord_focused,
+        discord_focused && input_selected_all,
+        "1 to 1000. Free Discord accounts allow 20 MB.",
+        cx.listener(|this, _, window, cx| {
+            cx.stop_propagation();
+            this.settings_state.open_dropdown = None;
+            this.settings_state.capturing_keybind = None;
+            if this.settings_state.focused_input != Some(SettingsInputField::DiscordLimitMb) {
+                commit_pending_if_focused(this, cx);
+                this.settings_state.focused_input = Some(SettingsInputField::DiscordLimitMb);
+            }
+            this.settings_state.input_selected_all = false;
+            this.search_focus.focus(window, cx);
+            cx.notify();
+        }),
+        cx.listener(|this, _, _, cx| {
+            commit_pending_if_focused(this, cx);
+            let mb = this.settings.discord_limit_mb.saturating_sub(1);
+            set_discord_limit(this, mb, cx);
+        }),
+        cx.listener(|this, _, _, cx| {
+            commit_pending_if_focused(this, cx);
+            let mb = this.settings.discord_limit_mb.saturating_add(1);
+            set_discord_limit(this, mb, cx);
+        }),
+    )))
+    .into_any_element()
+}
+
+fn render_appearance_sound_placeholder_card() -> AnyElement {
+    let card_ink = theme::active().card_ink();
+    settings_card(
+        "Appearance & Sound",
+        "Themes, tonal surface shades, and save notification chimes",
+    )
+    .child(
+        div()
+            .id("settings-appearance-sound-placeholder")
+            .text_size(px(12.0))
+            .text_color(theme::color(card_ink.muted))
+            .child("Theme presets, tonal surface overrides, and notification sound controls will appear here."),
     )
     .into_any_element()
 }
@@ -2864,5 +3018,59 @@ mod tests {
         let defaults = trophy_core::models::AppSettings::default();
         assert_eq!(defaults.encoder, Encoder::NvencHevc);
         assert_eq!(defaults.discord_export_encoder, Encoder::NvencH264);
+    }
+
+    #[test]
+    fn settings_escape_priority_unwinds_in_order() {
+        // Exact precedence:
+        // CancelCapture > CloseSearch > ClosePicker > CloseDropdown > UnfocusInput > ExitToLibrary
+
+        // Single-flag and empty cases
+        assert_eq!(
+            resolve_settings_escape(false, false, false, false, false),
+            SettingsEscapeAction::ExitToLibrary
+        );
+        assert_eq!(
+            resolve_settings_escape(false, false, false, false, true),
+            SettingsEscapeAction::UnfocusInput
+        );
+        assert_eq!(
+            resolve_settings_escape(false, false, false, true, false),
+            SettingsEscapeAction::CloseDropdown
+        );
+        assert_eq!(
+            resolve_settings_escape(false, false, true, false, false),
+            SettingsEscapeAction::ClosePicker
+        );
+        assert_eq!(
+            resolve_settings_escape(false, true, false, false, false),
+            SettingsEscapeAction::CloseSearch
+        );
+        assert_eq!(
+            resolve_settings_escape(true, false, false, false, false),
+            SettingsEscapeAction::CancelCapture
+        );
+
+        // Stacked combinations unwinding top-down
+        assert_eq!(
+            resolve_settings_escape(true, true, true, true, true),
+            SettingsEscapeAction::CancelCapture
+        );
+        assert_eq!(
+            resolve_settings_escape(false, true, true, true, true),
+            SettingsEscapeAction::CloseSearch
+        );
+        assert_eq!(
+            resolve_settings_escape(false, false, true, true, true),
+            SettingsEscapeAction::ClosePicker
+        );
+        assert_eq!(
+            resolve_settings_escape(false, false, false, true, true),
+            SettingsEscapeAction::CloseDropdown
+        );
+        assert_eq!(
+            resolve_settings_escape(false, false, false, false, true),
+            SettingsEscapeAction::UnfocusInput
+        );
     }
 }

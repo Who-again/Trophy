@@ -1279,7 +1279,18 @@ impl TrophyApp {
         {
             return;
         }
-        if matches!(self.route, Route::Settings) && settings_view::handle_key_down(self, event, cx) {
+        if matches!(self.route, Route::Settings) {
+            if settings_view::handle_key_down(self, event, cx) {
+                return;
+            }
+            let ks = &event.keystroke;
+            if ks.key == "escape"
+                && !ks.modifiers.control
+                && !ks.modifiers.alt
+                && !ks.modifiers.platform
+            {
+                self.navigate(Route::Library, window, cx);
+            }
             return;
         }
         let ks = &event.keystroke;

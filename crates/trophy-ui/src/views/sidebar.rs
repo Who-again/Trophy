@@ -8,6 +8,7 @@ use crate::app::{
     format_bytes, format_keybind_parts, NavFilter, Route, TrophyApp,
 };
 use crate::theme;
+use crate::views::settings_view::{self, SettingsCategory};
 
 const SIDEBAR_WIDTH: f32 = 260.0;
 const BYTES_PER_GB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -107,7 +108,58 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                 ),
         )
         // Scrollable middle section
-        .child(
+        .child(if on_settings {
+            let active_category = app.settings_state.active_category;
+            div()
+                .id("sidebar-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px_3()
+                .py_3()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(
+                    div()
+                        .id("nav-back-to-library")
+                        .cursor_pointer()
+                        .h(px(34.0))
+                        .px_2p5()
+                        .rounded(px(6.0))
+                        .bg(theme::color(p.bg_control))
+                        .border_1()
+                        .border_color(theme::color(p.border_control))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::color(control_ink.label))
+                        .hover(move |s| s.bg(theme::color(p.bg_card)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.navigate(Route::Library, window, cx);
+                        }))
+                        .child("← Back to Library"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(section_heading("SETTINGS", sidebar_ink.muted))
+                        .children(SettingsCategory::ALL.into_iter().map(|category| {
+                            settings_category_item(
+                                category,
+                                category == active_category,
+                                p,
+                                cx.listener(move |this, _, _, cx| {
+                                    settings_view::select_category(this, category, cx);
+                                }),
+                            )
+                        })),
+                )
+        } else {
             div()
                 .id("sidebar-scroll")
                 .flex_1()
@@ -347,8 +399,8 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                                 }),
                             )
                         })),
-                ),
-        )
+                )
+        })
         // Bottom pinned storage meter + Settings
         .child(
             div()
@@ -416,41 +468,36 @@ pub fn render_sidebar(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                             )
                         }),
                 )
-                .child(
-                    div()
-                        .id("nav-settings")
-                        .cursor_pointer()
-                        .h(px(34.0))
-                        .px_2p5()
-                        .rounded(px(6.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .border_1()
-                        .when(on_settings, |el| {
-                            el.bg(theme::with_alpha(p.accent, 0.18))
-                                .border_color(theme::with_alpha(sidebar_accent_text, 0.5))
-                                .text_color(theme::color(sidebar_ink.primary))
-                        })
-                        .when(!on_settings, |el| {
-                            el.bg(theme::color(p.bg_control))
-                                .border_color(theme::color(p.border_control))
-                                .text_color(theme::color(control_ink.label))
-                                .hover(|s| s.bg(theme::color(p.bg_card)))
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                this.navigate(Route::Settings, window, cx);
-                            }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child("⚙ Settings"),
-                        ),
-                ),
+                .when(!on_settings, |el| {
+                    el.child(
+                        div()
+                            .id("nav-settings")
+                            .cursor_pointer()
+                            .h(px(34.0))
+                            .px_2p5()
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .border_1()
+                            .bg(theme::color(p.bg_control))
+                            .border_color(theme::color(p.border_control))
+                            .text_color(theme::color(control_ink.label))
+                            .hover(move |s| s.bg(theme::color(p.bg_card)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.navigate(Route::Settings, window, cx);
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("⚙ Settings"),
+                            ),
+                    )
+                }),
         )
         .into_any_element()
 }
@@ -463,6 +510,58 @@ fn section_heading(title: &'static str, color_hex: u32) -> impl IntoElement {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::color(color_hex))
         .child(title)
+}
+
+fn settings_category_item(
+    category: SettingsCategory,
+    active: bool,
+    p: theme::ThemePalette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let sidebar_ink = p.sidebar_ink();
+    let sidebar_accent_text = p.accent_text_on(p.bg_sidebar);
+    let id = match category {
+        SettingsCategory::RecordingVideo => "nav-settings-recording-video",
+        SettingsCategory::Audio => "nav-settings-audio",
+        SettingsCategory::Keybinds => "nav-settings-keybinds",
+        SettingsCategory::StorageExport => "nav-settings-storage-export",
+        SettingsCategory::AppearanceSound => "nav-settings-appearance-sound",
+    };
+
+    div()
+        .id(id)
+        .cursor_pointer()
+        .h(px(32.0))
+        .px_2p5()
+        .rounded(px(6.0))
+        .flex()
+        .items_center()
+        .border_l(px(3.0))
+        .when(active, |el| {
+            el.bg(theme::with_alpha(p.accent, 0.16))
+                .border_color(theme::color(sidebar_accent_text))
+                .text_color(theme::color(sidebar_accent_text))
+        })
+        .when(!active, |el| {
+            el.border_color(theme::with_alpha(p.bg_sidebar, 0.0))
+                .text_color(theme::color(sidebar_ink.label))
+                .hover(move |s| s.bg(theme::color(p.bg_card)))
+        })
+        .on_click(on_click)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(12.0))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_ellipsis()
+                .child(category.label()),
+        )
+        .into_any_element()
 }
 
 fn nav_item(
