@@ -20,8 +20,8 @@ use crate::views::color_picker::{
     render_color_picker_popover, ColorPickerState, ColorPickerTarget, ColorPickerUpdate,
 };
 use crate::views::settings_view::{
-    card_divider, commit_pending_if_focused, persist_settings, settings_card, toggle_row,
-    SettingsInputField,
+    card_divider, commit_pending_if_focused, highlight_card, highlight_section, is_highlighted,
+    persist_settings, settings_card, toggle_row, SettingsInputField,
 };
 
 pub const PRESET_GRID_COLS: usize = 5;
@@ -369,15 +369,29 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
     let accent_hex = app.settings.theme.accent & 0xFFFFFF;
     let surface_base_hex = app.settings.theme.surface_base & 0xFFFFFF;
 
-    div()
-        .p_5()
-        .rounded(px(8.0))
-        .bg(theme::color(p.bg_card))
-        .border_1()
-        .border_color(theme::color(p.border_div))
-        .flex()
-        .flex_col()
-        .gap_4()
+    let theme_card_hl = is_highlighted(
+        app,
+        &[
+            "theme-presets",
+            "save-custom-preset",
+            "accent-color",
+            "master-surface-tint",
+            "surface-overrides",
+        ],
+    );
+
+    highlight_card(
+        div()
+            .p_5()
+            .rounded(px(8.0))
+            .bg(theme::color(p.bg_card))
+            .border_1()
+            .border_color(theme::color(p.border_div))
+            .flex()
+            .flex_col()
+            .gap_4(),
+        theme_card_hl,
+    )
         // Header with Reset All button
         .child(
             div()
@@ -432,8 +446,10 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                         .child("Reset All"),
                 ),
         )
-        // THEME PRESETS header row + search input
+        // THEME PRESETS header row + search input + grid
         .child(
+            highlight_section(
+                div().flex().flex_col().gap_3().child(
             div()
                 .flex()
                 .items_center()
@@ -660,9 +676,13 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                         .track_scroll(&scroll_handle),
                     )
                 }),
+                ),
+                is_highlighted(app, &["theme-presets"]),
+            ),
         )
         // Inline + Save Preset bar
         .child(
+            highlight_section(
             div()
                 .flex()
                 .flex_col()
@@ -781,6 +801,8 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                             .child(err.to_string()),
                     )
                 }),
+                is_highlighted(app, &["save-custom-preset"]),
+            ),
         )
         .child(card_divider())
         // Master controls row: Accent Color + Master Surface Tint (Auto-Shade)
@@ -790,6 +812,7 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                 .items_start()
                 .gap_4()
                 .child(
+                    highlight_section(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -852,8 +875,11 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                                     cx,
                                 )),
                         ),
+                    is_highlighted(app, &["accent-color"]),
+                    ).flex_1().min_w_0(),
                 )
                 .child(
+                    highlight_section(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -888,11 +914,14 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                                         .child("Derives all surface shades"),
                                 ),
                         ),
+                    is_highlighted(app, &["master-surface-tint"]),
+                    ).flex_1().min_w_0(),
                 ),
         )
         .child(card_divider())
         // Surface Shades individual overrides table
         .child(
+            highlight_section(
             div()
                 .flex()
                 .flex_col()
@@ -967,6 +996,8 @@ fn render_theme_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement
                             cx,
                         )),
                 ),
+            is_highlighted(app, &["surface-overrides"]),
+            ),
         )
         .into_any_element()
 }
@@ -1543,9 +1574,20 @@ fn render_notifications_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> An
         ));
     }
 
-    settings_card(
-        "Notifications & Save Chime",
-        "Desktop toast and audio confirmation when a clip is saved",
+    highlight_card(
+        settings_card(
+            "Notifications & Save Chime",
+            "Desktop toast and audio confirmation when a clip is saved",
+        ),
+        is_highlighted(
+            app,
+            &[
+                "notify-on-save",
+                "chime-on-save",
+                "notification-sound",
+                "chime-volume",
+            ],
+        ),
     )
     // Side-by-side toggles
     .child(
@@ -1553,53 +1595,70 @@ fn render_notifications_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> An
             .flex()
             .items_start()
             .gap_5()
-            .child(div().flex_1().min_w_0().child(toggle_row(
-                "toggle-notify-on-save",
-                "Desktop notification on save",
-                "Show toast when a replay clip is saved",
-                app.settings.notify_on_save,
-                cx.listener(|this, _, _, cx| {
-                    commit_pending_if_focused(this, cx);
-                    this.settings.notify_on_save = !this.settings.notify_on_save;
-                    persist_settings(this, cx);
-                }),
-            )))
-            .child(div().flex_1().min_w_0().child(toggle_row(
-                "toggle-chime-on-save",
-                "Confirmation chime on save",
-                "Play selected audio cue when saving",
-                app.settings.chime_on_save,
-                cx.listener(|this, _, _, cx| {
-                    commit_pending_if_focused(this, cx);
-                    this.settings.chime_on_save = !this.settings.chime_on_save;
-                    persist_settings(this, cx);
-                }),
-            ))),
+            .child(
+                highlight_section(
+                    div().flex_1().min_w_0().child(toggle_row(
+                        "toggle-notify-on-save",
+                        "Desktop notification on save",
+                        "Show toast when a replay clip is saved",
+                        app.settings.notify_on_save,
+                        cx.listener(|this, _, _, cx| {
+                            commit_pending_if_focused(this, cx);
+                            this.settings.notify_on_save = !this.settings.notify_on_save;
+                            persist_settings(this, cx);
+                        }),
+                    )),
+                    is_highlighted(app, &["notify-on-save"]),
+                )
+                .flex_1()
+                .min_w_0(),
+            )
+            .child(
+                highlight_section(
+                    div().flex_1().min_w_0().child(toggle_row(
+                        "toggle-chime-on-save",
+                        "Confirmation chime on save",
+                        "Play selected audio cue when saving",
+                        app.settings.chime_on_save,
+                        cx.listener(|this, _, _, cx| {
+                            commit_pending_if_focused(this, cx);
+                            this.settings.chime_on_save = !this.settings.chime_on_save;
+                            persist_settings(this, cx);
+                        }),
+                    )),
+                    is_highlighted(app, &["chime-on-save"]),
+                )
+                .flex_1()
+                .min_w_0(),
+            ),
     )
     .child(card_divider())
     // NOTIFICATION SOUND table
     .child(
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .text_size(px(10.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::color(card_ink.muted))
-                    .child("NOTIFICATION SOUND"),
-            )
-            .child(
-                div()
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(theme::color(p.border_div))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .children(sound_rows),
-            ),
+        highlight_section(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::color(card_ink.muted))
+                        .child("NOTIFICATION SOUND"),
+                )
+                .child(
+                    div()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(theme::color(p.border_div))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .children(sound_rows),
+                ),
+            is_highlighted(app, &["notification-sound"]),
+        ),
     )
     .when_some(app.settings_state.sound_error.as_deref(), |el, err| {
         el.child(
@@ -1644,13 +1703,14 @@ fn render_notifications_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> An
                     }),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_w(px(180.0))
-                    .max_w(px(280.0))
-                    .flex()
-                    .items_center()
-                    .gap_2p5()
+                highlight_section(
+                    div()
+                        .flex_1()
+                        .min_w(px(180.0))
+                        .max_w(px(280.0))
+                        .flex()
+                        .items_center()
+                        .gap_2p5()
                     .child(
                         div()
                             .flex_none()
@@ -1730,6 +1790,11 @@ fn render_notifications_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> An
                             .text_color(theme::color(card_ink.secondary))
                             .child(format!("{volume}%")),
                     ),
+                    is_highlighted(app, &["chime-volume"]),
+                )
+                .flex_1()
+                .min_w(px(180.0))
+                .max_w(px(280.0)),
             ),
     )
     .into_any_element()
