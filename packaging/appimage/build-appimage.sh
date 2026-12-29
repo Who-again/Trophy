@@ -6,7 +6,7 @@ ARCH="${ARCH:-x86_64}"
 VERSION="$(
   sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT_DIR/crates/trophy-ui/Cargo.toml" | head -n1
 )"
-VERSION="${VERSION:-0.1.1}"
+VERSION="${VERSION:-0.1.2}"
 
 OUT_DIR="$ROOT_DIR/target/appimage"
 APPDIR="$OUT_DIR/Trophy.AppDir"
