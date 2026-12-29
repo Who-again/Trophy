@@ -262,6 +262,7 @@ fn e2e_ingest_compress_trim_prune_and_discord_export() {
             track2_volume: 0.8,
             track2_muted: false,
             audio_track_count: clip2_after.audio_track_count,
+            max_size_mb: 10,
         },
     )
     .expect("export_discord");
