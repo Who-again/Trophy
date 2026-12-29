@@ -7,3 +7,4 @@ pub mod models;
 pub mod paths;
 pub mod pipewire;
 pub mod pruner;
+pub mod sound;

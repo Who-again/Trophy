@@ -10,8 +10,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use trophy_core::db::Database;
 use trophy_core::media;
-use trophy_core::models::{AppSettings, CompressionStatus, NewClip};
+use trophy_core::models::{AppSettings, CompressionStatus, CustomSound, NewClip};
 use trophy_core::paths::expand_tilde;
+use trophy_core::sound;
 
 const INCOMING_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const STABLE_POLLS_REQUIRED: u8 = 4;
@@ -19,11 +20,6 @@ const PROBE_RETRY_ATTEMPTS: usize = 5;
 const PROBE_RETRY_DELAY: Duration = Duration::from_millis(200);
 const MAX_SLUG_LEN: usize = 48;
 const MAX_COLLISION_ATTEMPTS: u32 = 10_000;
-const CHIME_CANDIDATES: [&str; 3] = [
-    "/usr/share/sounds/freedesktop/stereo/complete.oga",
-    "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga",
-    "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga",
-];
 
 /// Waits until a new non-empty `.mkv` file not in `known_files` stops growing across two polls.
 pub fn wait_for_new_complete_mkv(
@@ -457,7 +453,15 @@ fn notify_save_failed_args(body: &str) -> [&str; 6] {
 }
 
 /// Sends a desktop notification and/or plays a save chime without failing if desktop tools are absent.
-pub fn notify_clip_saved(game_name: &str, duration_secs: f64, notify: bool, chime: bool) {
+pub fn notify_clip_saved(
+    game_name: &str,
+    duration_secs: f64,
+    notify: bool,
+    chime: bool,
+    sound_id: &str,
+    volume: u8,
+    custom_sounds: &[CustomSound],
+) {
     if notify {
         let clean_game = match game_name.trim() {
             "" => "Desktop".to_string(),
@@ -477,16 +481,8 @@ pub fn notify_clip_saved(game_name: &str, duration_secs: f64, notify: bool, chim
     }
 
     if chime {
-        if let Some(sound_path) = CHIME_CANDIDATES.iter().find(|p| Path::new(p).is_file()) {
-            let sound_path = (*sound_path).to_string();
-            thread::spawn(move || {
-                let _ = Command::new("pw-play")
-                    .arg(&sound_path)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            });
+        if let Some(sound_path) = sound::resolve_sound_path(sound_id, custom_sounds) {
+            sound::play_sound_async(sound_path, volume);
         }
     }
 }
@@ -789,7 +785,7 @@ mod tests {
                 "disk full"
             ]
         );
-        notify_clip_saved("CS2", 30.0, false, false);
+        notify_clip_saved("CS2", 30.0, false, false, "system_default", 80, &[]);
         notify_clip_save_failed("disk full", false);
     }
 
