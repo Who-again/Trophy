@@ -3563,6 +3563,7 @@ fn start_discord_export(app: &mut TrophyApp, cx: &mut Context<TrophyApp>) {
             track2_muted: p.cached_player_state.track2_muted,
             audio_track_count: p.cached_player_state.audio_track_count,
             max_size_mb: app.settings.discord_limit_mb,
+            encoder: app.settings.discord_export_encoder,
         };
         (p.clip_id, p.clip.clone(), params)
     }) else {

@@ -127,6 +127,8 @@ impl Resolution {
     }
 }
 
+/// Default encoder for Discord exports, prioritizing broad inline compatibility with NVENC.
+pub const DEFAULT_DISCORD_EXPORT_ENCODER: Encoder = Encoder::NvencH264;
 /// Default size cap for Discord exports, matching the free-tier upload limit.
 pub const DEFAULT_DISCORD_LIMIT_MB: u32 = 20;
 pub const MIN_DISCORD_LIMIT_MB: u32 = 1;
@@ -139,6 +141,7 @@ pub struct AppSettings {
     pub fps: u32,
     pub resolution: Resolution,
     pub encoder: Encoder,
+    pub discord_export_encoder: Encoder,
     pub start_replay_on_launch: bool,
     pub auto_compress: bool,
     pub compression_preset: CompressionPreset,
@@ -164,6 +167,7 @@ impl Default for AppSettings {
             fps: 60,
             resolution: Resolution::MonitorDefault,
             encoder: Encoder::NvencHevc,
+            discord_export_encoder: DEFAULT_DISCORD_EXPORT_ENCODER,
             start_replay_on_launch: false,
             auto_compress: true,
             compression_preset: CompressionPreset::Balanced,

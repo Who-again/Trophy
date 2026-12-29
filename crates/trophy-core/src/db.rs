@@ -761,6 +761,7 @@ mod tests {
             fps: 120,
             resolution: Resolution::Res1080p,
             encoder: Encoder::NvencH264,
+            discord_export_encoder: Encoder::NvencAv1,
             start_replay_on_launch: true,
             auto_compress: false,
             compression_preset: CompressionPreset::Compact,

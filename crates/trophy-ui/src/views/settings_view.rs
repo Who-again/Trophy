@@ -52,6 +52,7 @@ pub enum SettingsDropdown {
     Resolution,
     Fps,
     Encoder,
+    DiscordExportEncoder,
     DesktopAudio,
     MicAudio,
 }
@@ -979,117 +980,23 @@ fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyEle
         .encoder_availability(selected_encoder)
         .and_then(|entry| (!entry.available).then(|| entry.reason.clone()).flatten());
 
+    let selected_discord_encoder = app.settings.discord_export_encoder;
+    let discord_encoder_label = encoder_display_name(selected_discord_encoder);
+    let selected_discord_encoder_warning = app
+        .settings_state
+        .encoder_availability(selected_discord_encoder)
+        .and_then(|entry| (!entry.available).then(|| entry.reason.clone()).flatten());
+
     let res_open = app.settings_state.open_dropdown == Some(SettingsDropdown::Resolution);
     let fps_open = app.settings_state.open_dropdown == Some(SettingsDropdown::Fps);
     let enc_open = app.settings_state.open_dropdown == Some(SettingsDropdown::Encoder);
+    let discord_enc_open =
+        app.settings_state.open_dropdown == Some(SettingsDropdown::DiscordExportEncoder);
 
-    let encoder_rows: Vec<AnyElement> = ALL_ENCODERS
-        .iter()
-        .map(|&enc| {
-            let entry = app.settings_state.encoder_availability(enc);
-            let available = entry.map(|e| e.available).unwrap_or(true);
-            let reason = entry.and_then(|e| e.reason.clone());
-            let selected = enc == selected_encoder;
-
-            if available {
-                div()
-                    .id(format!("enc-opt-{}", enc.as_str()))
-                    .cursor_pointer()
-                    .px_3()
-                    .py_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .when(selected, |el| {
-                        el.bg(theme::with_alpha(theme::ACCENT_BLUE, 0.18))
-                            .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
-                    })
-                    .when(!selected, |el| {
-                        el.text_color(theme::color(theme::TEXT_LABEL))
-                            .hover(|s| s.bg(theme::color(theme::BG_CONTROL)))
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            commit_pending_if_focused(this, cx);
-                            this.settings_state.open_dropdown = None;
-                            if this.settings.encoder != enc {
-                                this.settings.encoder = enc;
-                                persist_settings(this, cx);
-                            } else {
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(if selected {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .child(encoder_display_name(enc)),
-                    )
-                    .when(selected, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
-                                .child("✓"),
-                        )
-                    })
-                    .into_any_element()
-            } else {
-                let reason_text = reason.unwrap_or_else(|| "Unsupported on this system".to_string());
-                div()
-                    .id(format!("enc-opt-disabled-{}", enc.as_str()))
-                    .cursor_not_allowed()
-                    .px_3()
-                    .py_2()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .bg(theme::with_alpha(theme::BG_SIDEBAR, 0.45))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(theme::color(theme::TEXT_MUTED))
-                                    .child(encoder_display_name(enc)),
-                            )
-                            .child(
-                                div()
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded(px(4.0))
-                                    .bg(theme::color(theme::BG_CONTROL))
-                                    .font_family(theme::FONT_MONO)
-                                    .text_size(px(9.0))
-                                    .text_color(theme::color(theme::TEXT_MUTED))
-                                    .child("UNAVAILABLE"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(theme::color(theme::TEXT_MUTED))
-                            .child(reason_text),
-                    )
-                    .into_any_element()
-            }
-        })
-        .collect();
+    let encoder_rows: Vec<AnyElement> =
+        build_encoder_dropdown_rows(app, selected_encoder, "enc-opt", false, cx);
+    let discord_encoder_rows: Vec<AnyElement> =
+        build_encoder_dropdown_rows(app, selected_discord_encoder, "discord-enc-opt", true, cx);
 
     settings_card(
         "Recording & Encoder",
@@ -1270,6 +1177,52 @@ fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyEle
                 el.child(field_hint("Probing GPU encoders…"))
             }),
     )
+    // Discord Export Encoder (independent from recording Video Encoder)
+    .child(
+        field_group("Discord Export Encoder")
+            .child(render_dropdown(
+                "settings-discord-encoder-btn",
+                discord_encoder_label,
+                discord_enc_open,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    toggle_dropdown(this, SettingsDropdown::DiscordExportEncoder, cx);
+                }),
+                div()
+                    .absolute()
+                    .top(px(38.0))
+                    .left_0()
+                    .occlude()
+                    .w_full()
+                    .min_w(px(280.0))
+                    .py_1()
+                    .rounded(px(6.0))
+                    .bg(theme::color(theme::BG_CARD))
+                    .border_1()
+                    .border_color(theme::color(theme::BORDER_CONTROL))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .children(discord_encoder_rows)
+                    .into_any_element(),
+            ))
+            .when_some(selected_discord_encoder_warning, |el, reason| {
+                el.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme::color(theme::DANGER_RED))
+                        .child(format!("{reason} (will fall back to CPU x264 on export)")),
+                )
+            })
+            .child(field_hint(match selected_discord_encoder {
+                Encoder::NvencHevc | Encoder::NvencAv1 => {
+                    "Separate from recording. H.264 has the broadest inline Discord playback compatibility."
+                }
+                Encoder::NvencH264 | Encoder::X264 => {
+                    "Separate from recording encoder; used only for Export to Discord."
+                }
+            })),
+    )
     .child(card_divider())
     // Start replay on launch toggle
     .child(toggle_row(
@@ -1284,6 +1237,127 @@ fn render_recording_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyEle
         }),
     ))
     .into_any_element()
+}
+
+fn build_encoder_dropdown_rows(
+    app: &TrophyApp,
+    selected_encoder: Encoder,
+    id_prefix: &'static str,
+    is_discord_export: bool,
+    cx: &mut Context<TrophyApp>,
+) -> Vec<AnyElement> {
+    ALL_ENCODERS
+        .iter()
+        .map(|&enc| {
+            let entry = app.settings_state.encoder_availability(enc);
+            let available = entry.map(|e| e.available).unwrap_or(true);
+            let reason = entry.and_then(|e| e.reason.clone());
+            let selected = enc == selected_encoder;
+
+            if available {
+                div()
+                    .id(format!("{id_prefix}-{}", enc.as_str()))
+                    .cursor_pointer()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .when(selected, |el| {
+                        el.bg(theme::with_alpha(theme::ACCENT_BLUE, 0.18))
+                            .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                    })
+                    .when(!selected, |el| {
+                        el.text_color(theme::color(theme::TEXT_LABEL))
+                            .hover(|s| s.bg(theme::color(theme::BG_CONTROL)))
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            commit_pending_if_focused(this, cx);
+                            this.settings_state.open_dropdown = None;
+                            let current = if is_discord_export {
+                                &mut this.settings.discord_export_encoder
+                            } else {
+                                &mut this.settings.encoder
+                            };
+                            if *current != enc {
+                                *current = enc;
+                                persist_settings(this, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .child(encoder_display_name(enc)),
+                    )
+                    .when(selected, |el| {
+                        el.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                                .child("✓"),
+                        )
+                    })
+                    .into_any_element()
+            } else {
+                let reason_text = reason.unwrap_or_else(|| "Unsupported on this system".to_string());
+                div()
+                    .id(format!("{id_prefix}-disabled-{}", enc.as_str()))
+                    .cursor_not_allowed()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .bg(theme::with_alpha(theme::BG_SIDEBAR, 0.45))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(theme::color(theme::TEXT_MUTED))
+                                    .child(encoder_display_name(enc)),
+                            )
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .bg(theme::color(theme::BG_CONTROL))
+                                    .font_family(theme::FONT_MONO)
+                                    .text_size(px(9.0))
+                                    .text_color(theme::color(theme::TEXT_MUTED))
+                                    .child("UNAVAILABLE"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme::color(theme::TEXT_MUTED))
+                            .child(reason_text),
+                    )
+                    .into_any_element()
+            }
+        })
+        .collect()
 }
 
 fn render_keybinds_card(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
@@ -2703,5 +2777,12 @@ mod tests {
             validate_keybind_assignment(KeybindTarget::ToggleReplay, "   ", "Alt+F10", "F9"),
             Ok(String::new())
         );
+    }
+
+    #[test]
+    fn discord_export_encoder_defaults_independently_from_recording_encoder() {
+        let defaults = trophy_core::models::AppSettings::default();
+        assert_eq!(defaults.encoder, Encoder::NvencHevc);
+        assert_eq!(defaults.discord_export_encoder, Encoder::NvencH264);
     }
 }
