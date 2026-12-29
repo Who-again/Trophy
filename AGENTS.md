@@ -9,6 +9,7 @@
 - Fix all warnings and test failures before committing.
 
 ## Operational Boundaries
+- Use the `dev` branch (`origin/dev`) as the primary working branch for all development and commits — never commit directly to or merge into `main` unless the user explicitly approves and asks for it.
 - Never run `sudo`, never write directly to `~/.local/bin/*`, and never kill running user processes.
 - Commit cleanly and provide copy-pasteable build, install, and restart commands for the user to run.
 - Write copy-pasteable commands in **fish**-compatible syntax (no bash `(...)` subshells); restart the daemon with `systemctl --user restart trophy-daemon.service` or `trophy daemon` (not `trophy daemon start/stop`).
