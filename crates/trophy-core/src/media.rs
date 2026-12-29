@@ -48,6 +48,8 @@ pub struct DiscordExportParams {
     pub audio_track_count: u32,
     /// Size cap for the exported file, in MB (1 MB = 1,000,000 bytes).
     pub max_size_mb: u32,
+    /// Video encoder requested for the Discord export (falls back to `Encoder::X264` on error).
+    pub encoder: Encoder,
 }
 
 #[derive(Debug, Deserialize)]
@@ -522,7 +524,83 @@ pub fn trim_clip(
     Ok(())
 }
 
-/// Exports a trimmed H.264 + stereo AAC `.mp4` (`+faststart`) kept under `params.max_size_mb`.
+/// Builds FFmpeg video encoding arguments for a bitrate-capped Discord `.mp4` export.
+pub fn discord_video_encoder_args(encoder: Encoder, video_bitrate_kbps: u32) -> Vec<String> {
+    let bitrate_arg = format!("{video_bitrate_kbps}k");
+    let bufsize_arg = format!("{}k", u64::from(video_bitrate_kbps).saturating_mul(2));
+
+    match encoder {
+        Encoder::NvencH264 => vec![
+            "-c:v".to_string(),
+            "h264_nvenc".to_string(),
+            "-preset".to_string(),
+            "p5".to_string(),
+            "-rc".to_string(),
+            "vbr".to_string(),
+            "-pix_fmt".to_string(),
+            "yuv420p".to_string(),
+            "-b:v".to_string(),
+            bitrate_arg.clone(),
+            "-maxrate".to_string(),
+            bitrate_arg,
+            "-bufsize".to_string(),
+            bufsize_arg,
+        ],
+        Encoder::NvencHevc => vec![
+            "-c:v".to_string(),
+            "hevc_nvenc".to_string(),
+            "-preset".to_string(),
+            "p5".to_string(),
+            "-rc".to_string(),
+            "vbr".to_string(),
+            "-pix_fmt".to_string(),
+            "yuv420p".to_string(),
+            "-tag:v".to_string(),
+            "hvc1".to_string(),
+            "-b:v".to_string(),
+            bitrate_arg.clone(),
+            "-maxrate".to_string(),
+            bitrate_arg,
+            "-bufsize".to_string(),
+            bufsize_arg,
+        ],
+        Encoder::NvencAv1 => vec![
+            "-c:v".to_string(),
+            "av1_nvenc".to_string(),
+            "-preset".to_string(),
+            "p5".to_string(),
+            "-rc".to_string(),
+            "vbr".to_string(),
+            "-pix_fmt".to_string(),
+            "yuv420p".to_string(),
+            "-b:v".to_string(),
+            bitrate_arg.clone(),
+            "-maxrate".to_string(),
+            bitrate_arg,
+            "-bufsize".to_string(),
+            bufsize_arg,
+        ],
+        Encoder::X264 => vec![
+            "-c:v".to_string(),
+            "libx264".to_string(),
+            "-preset".to_string(),
+            "medium".to_string(),
+            "-pix_fmt".to_string(),
+            "yuv420p".to_string(),
+            "-b:v".to_string(),
+            bitrate_arg.clone(),
+            "-maxrate".to_string(),
+            bitrate_arg,
+            "-bufsize".to_string(),
+            bufsize_arg,
+        ],
+    }
+}
+
+/// Exports a trimmed bitrate-capped `.mp4` (`+faststart`) kept under `params.max_size_mb`.
+///
+/// Uses `params.encoder` and automatically falls back once to CPU `libx264` if an NVENC
+/// encoder fails to initialize or encode at runtime.
 pub fn export_discord(input: &Path, output: &Path, params: &DiscordExportParams) -> Result<u64> {
     let duration_secs = validate_trim_range(params.start_secs, params.end_secs)?;
     let audio_filter = build_discord_audio_filter(params);
@@ -537,20 +615,33 @@ pub fn export_discord(input: &Path, output: &Path, params: &DiscordExportParams)
         params.max_size_mb,
     )?;
 
-    // x264 can overshoot its bitrate on short or very busy clips. When the file
+    // Encoders can overshoot their bitrate on short or very busy clips. When the file
     // lands over the cap, scale the bitrate down by the overshoot and encode again.
     let max_bytes = discord_max_bytes(params.max_size_mb);
     let target_bytes = max_bytes as f64 * DISCORD_TARGET_RATIO;
+    let mut active_encoder = params.encoder;
     let mut attempt = 1;
     loop {
-        let size_bytes = encode_discord_mp4(
+        let size_bytes = match encode_discord_mp4(
             input,
             output,
             params.start_secs,
             duration_secs,
             audio_filter.as_deref(),
+            active_encoder,
             video_kbps,
-        )?;
+        ) {
+            Ok(bytes) => bytes,
+            Err(err) if active_encoder != Encoder::X264 => {
+                eprintln!(
+                    "trophy: Discord export with {} failed ({err}); falling back to libx264",
+                    active_encoder.as_str()
+                );
+                active_encoder = Encoder::X264;
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
         if size_bytes >= max_bytes && attempt < DISCORD_MAX_ENCODE_ATTEMPTS {
             let scaled = f64::from(video_kbps) * target_bytes / size_bytes as f64;
             video_kbps = (scaled as u32).max(1);
@@ -572,12 +663,11 @@ fn encode_discord_mp4(
     start_secs: f64,
     duration_secs: f64,
     audio_filter: Option<&str>,
+    encoder: Encoder,
     video_bitrate_kbps: u32,
 ) -> Result<u64> {
     let start_arg = format!("{:.3}", start_secs);
     let duration_arg = format!("{duration_secs:.3}");
-    let video_bitrate_arg = format!("{video_bitrate_kbps}k");
-    let bufsize_arg = format!("{}k", u64::from(video_bitrate_kbps).saturating_mul(2));
     let audio_bitrate_arg = format!("{DISCORD_AUDIO_BITRATE_KBPS}k");
 
     let mut cmd = Command::new("ffmpeg");
@@ -612,25 +702,9 @@ fn encode_discord_mp4(
         cmd.args(["-map", "0:v:0", "-an"]);
     }
 
-    cmd.args([
-        "-c:v",
-        "libx264",
-        "-preset",
-        "medium",
-        "-pix_fmt",
-        "yuv420p",
-        "-b:v",
-        &video_bitrate_arg,
-        "-maxrate",
-        &video_bitrate_arg,
-        "-bufsize",
-        &bufsize_arg,
-        "-movflags",
-        "+faststart",
-        "-f",
-        "mp4",
-    ])
-    .arg(output);
+    cmd.args(discord_video_encoder_args(encoder, video_bitrate_kbps))
+        .args(["-movflags", "+faststart", "-f", "mp4"])
+        .arg(output);
 
     let result = cmd
         .output()
@@ -1146,6 +1220,7 @@ mod tests {
                 track2_muted: false,
                 audio_track_count: 2,
                 max_size_mb: 20,
+                encoder: Encoder::X264,
             },
         )
         .unwrap();
@@ -1167,6 +1242,7 @@ mod tests {
                 track2_muted: false,
                 audio_track_count: 1,
                 max_size_mb: 20,
+                encoder: Encoder::X264,
             },
         )
         .unwrap();
@@ -1200,10 +1276,68 @@ mod tests {
                 track2_muted: false,
                 audio_track_count: 0,
                 max_size_mb: 5,
+                encoder: Encoder::X264,
             },
         )
         .unwrap();
         assert!(size < 5_000_000, "got {size} bytes");
+    }
+
+    #[test]
+    fn discord_video_encoder_args_match_selected_encoder() {
+        let h264 = discord_video_encoder_args(Encoder::NvencH264, 4200);
+        assert!(h264.windows(2).any(|w| w == ["-c:v", "h264_nvenc"]));
+        assert!(h264.windows(2).any(|w| w == ["-preset", "p5"]));
+        assert!(h264.windows(2).any(|w| w == ["-rc", "vbr"]));
+        assert!(h264.windows(2).any(|w| w == ["-pix_fmt", "yuv420p"]));
+        assert!(h264.windows(2).any(|w| w == ["-b:v", "4200k"]));
+        assert!(h264.windows(2).any(|w| w == ["-maxrate", "4200k"]));
+        assert!(h264.windows(2).any(|w| w == ["-bufsize", "8400k"]));
+
+        let hevc = discord_video_encoder_args(Encoder::NvencHevc, 3000);
+        assert!(hevc.windows(2).any(|w| w == ["-c:v", "hevc_nvenc"]));
+        assert!(hevc.windows(2).any(|w| w == ["-tag:v", "hvc1"]));
+        assert!(hevc.windows(2).any(|w| w == ["-b:v", "3000k"]));
+        assert!(hevc.windows(2).any(|w| w == ["-bufsize", "6000k"]));
+
+        let av1 = discord_video_encoder_args(Encoder::NvencAv1, 2500);
+        assert!(av1.windows(2).any(|w| w == ["-c:v", "av1_nvenc"]));
+        assert!(av1.windows(2).any(|w| w == ["-b:v", "2500k"]));
+        assert!(av1.windows(2).any(|w| w == ["-bufsize", "5000k"]));
+
+        let x264 = discord_video_encoder_args(Encoder::X264, 1800);
+        assert!(x264.windows(2).any(|w| w == ["-c:v", "libx264"]));
+        assert!(x264.windows(2).any(|w| w == ["-preset", "medium"]));
+        assert!(x264.windows(2).any(|w| w == ["-pix_fmt", "yuv420p"]));
+        assert!(x264.windows(2).any(|w| w == ["-b:v", "1800k"]));
+        assert!(x264.windows(2).any(|w| w == ["-maxrate", "1800k"]));
+        assert!(x264.windows(2).any(|w| w == ["-bufsize", "3600k"]));
+    }
+
+    #[test]
+    fn discord_export_nvenc_succeeds_or_falls_back_to_x264() {
+        let dir = TempDir::new().unwrap();
+        let input = generate_one_track_opus_mkv(&dir, "nvenc_fallback.mkv", "1");
+        let output = dir.path().join("nvenc_fallback.mp4");
+        let size = export_discord(
+            &input,
+            &output,
+            &DiscordExportParams {
+                start_secs: 0.0,
+                end_secs: 1.0,
+                track1_volume: 1.0,
+                track1_muted: false,
+                track2_volume: 1.0,
+                track2_muted: false,
+                audio_track_count: 1,
+                max_size_mb: 10,
+                encoder: Encoder::NvencH264,
+            },
+        )
+        .unwrap();
+        assert!(size > 0 && size < 10_000_000, "got {size} bytes");
+        let probe = probe_clip(&output).unwrap();
+        assert_eq!(probe.codec, "h264");
     }
 
     #[test]
@@ -1217,6 +1351,7 @@ mod tests {
             track2_muted: false,
             audio_track_count: 2,
             max_size_mb: 20,
+            encoder: Encoder::X264,
         })
         .expect("both active tracks should produce a filter");
         assert!(both_on.contains("[0:a:0]volume=1.0"));
@@ -1232,6 +1367,7 @@ mod tests {
             track2_muted: false,
             audio_track_count: 2,
             max_size_mb: 20,
+            encoder: Encoder::X264,
         })
         .expect("track2 active should produce a filter");
         assert!(!track1_muted.contains("0:a:0"));
@@ -1247,6 +1383,7 @@ mod tests {
             track2_muted: true,
             audio_track_count: 2,
             max_size_mb: 20,
+            encoder: Encoder::X264,
         })
         .expect("track1 active should produce a filter");
         assert!(track2_muted.contains("[0:a:0]volume=0.9"));
@@ -1262,6 +1399,7 @@ mod tests {
             track2_muted: true,
             audio_track_count: 2,
             max_size_mb: 20,
+            encoder: Encoder::X264,
         });
         assert_eq!(both_muted, None);
 
@@ -1274,6 +1412,7 @@ mod tests {
             track2_muted: false,
             audio_track_count: 1,
             max_size_mb: 20,
+            encoder: Encoder::X264,
         })
         .expect("single active track should produce a filter");
         assert!(single_track.contains("[0:a:0]volume=1.25"));

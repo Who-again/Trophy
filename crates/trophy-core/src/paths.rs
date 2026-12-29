@@ -19,6 +19,10 @@ impl TrophyPaths {
     pub fn db_path(&self) -> PathBuf {
         self.data_dir.join("trophy.db")
     }
+
+    pub fn sounds_dir(&self) -> PathBuf {
+        self.data_dir.join("sounds")
+    }
 }
 
 /// Resolves Trophy's XDG runtime and data directories.
@@ -92,6 +96,10 @@ mod tests {
         assert_eq!(
             paths.db_path(),
             PathBuf::from("/home/user/.local/share/trophy/trophy.db")
+        );
+        assert_eq!(
+            paths.sounds_dir(),
+            PathBuf::from("/home/user/.local/share/trophy/sounds")
         );
     }
 }

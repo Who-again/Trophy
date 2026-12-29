@@ -59,6 +59,7 @@ pub fn compute_library_cell_size(container_width: f32, container_height: f32) ->
 }
 
 pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<TrophyApp>) -> AnyElement {
+    let p = theme::active();
     let heading = match &app.filter.nav {
         NavFilter::All => "All Clips".to_string(),
         NavFilter::Saved => "Saved Clips".to_string(),
@@ -77,7 +78,7 @@ pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
         app.reset_library_scroll();
     }
 
-    let header_el = render_library_header(app, &heading, clip_count, cx);
+    let header_el = render_library_header(app, &heading, clip_count, p, cx);
     let scroll_handle = app.library_scroll_handle.clone();
     let entity = cx.entity().clone();
     let query = app.filter.to_clip_query();
@@ -89,7 +90,7 @@ pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
         .min_w_0()
         .flex()
         .flex_col()
-        .bg(theme::color(theme::BG_CANVAS))
+        .bg(theme::color(p.bg_canvas))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
@@ -127,7 +128,7 @@ pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
             ))
         })
         // Top toolbar
-        .child(render_toolbar(app, cx))
+        .child(render_toolbar(app, p, cx))
         // Main virtualized scrollable library region
         .child(
             div()
@@ -161,7 +162,7 @@ pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                                 .child(header_el),
                         )
                         .when(row_count == 0, |el| {
-                            el.child(render_empty_state(total_count == 0, has_active_filters))
+                            el.child(render_empty_state(total_count == 0, has_active_filters, p))
                         })
                         .when(row_count > 0, |el| {
                             let query_for_rows = query.clone();
@@ -182,18 +183,23 @@ pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                                                     .end
                                                     .saturating_mul(LIBRARY_GRID_COLS)
                                                     .min(clip_count);
-                                                let cards = this.page_cache.get_range(
+                                                this.page_cache.ensure_range_loaded(
                                                     &this.db,
                                                     &query_for_rows,
                                                     range_start,
                                                     range_end,
                                                 );
-                                                for card in &cards {
-                                                    if let Some(path) =
-                                                        card.valid_thumbnail_path.as_ref()
+                                                for idx in range_start..range_end {
+                                                    if let Some(card) =
+                                                        this.page_cache.get_loaded(idx)
                                                     {
-                                                        this.known_thumbnail_paths
-                                                            .insert(card.summary.id, path.clone());
+                                                        if let Some(path) =
+                                                            card.valid_thumbnail_path.as_ref()
+                                                        {
+                                                            this.known_thumbnail_paths
+                                                                .entry(card.summary.id)
+                                                                .or_insert_with(|| path.clone());
+                                                        }
                                                     }
                                                 }
                                                 let mut rows = Vec::with_capacity(range.len());
@@ -201,15 +207,10 @@ pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                                                 for row_ix in range {
                                                     let (start, end) =
                                                         library_row_slice(row_ix, clip_count);
-                                                    let local_start =
-                                                        start.saturating_sub(range_start);
-                                                    let local_end = end
-                                                        .saturating_sub(range_start)
-                                                        .min(cards.len());
-                                                    let row_cells: Vec<AnyElement> = cards
-                                                        [local_start..local_end]
-                                                        .iter()
-                                                        .map(|cached| {
+                                                    let row_cells: Vec<AnyElement> = (start..end)
+                                                        .filter_map(|idx| {
+                                                            let cached =
+                                                                this.page_cache.get_loaded(idx)?;
                                                             let clip = &cached.summary;
                                                             let progress = this
                                                                 .compression_progress
@@ -230,14 +231,17 @@ pub fn render_library(app: &TrophyApp, _window: &mut Window, cx: &mut Context<Tr
                                                                 is_selected,
                                                                 is_hovered,
                                                                 in_bulk_mode,
+                                                                p,
                                                                 cx,
                                                             );
-                                                            div()
-                                                                .flex_none()
-                                                                .w(px(cell_w))
-                                                                .h(px(cell_h))
-                                                                .child(card)
-                                                                .into_any_element()
+                                                            Some(
+                                                                div()
+                                                                    .flex_none()
+                                                                    .w(px(cell_w))
+                                                                    .h(px(cell_h))
+                                                                    .child(card)
+                                                                    .into_any_element(),
+                                                            )
                                                         })
                                                         .collect();
 
@@ -273,8 +277,11 @@ fn render_library_header(
     app: &TrophyApp,
     heading: &str,
     clip_count: usize,
+    p: theme::ThemePalette,
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
+    let canvas_ink = p.canvas_ink();
+    let control_ink = p.control_ink();
     let selected_count = app.selected_clip_ids.len();
     let target_saved = app.bulk_save_target_saved;
 
@@ -293,14 +300,14 @@ fn render_library_header(
                     div()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(theme::color(canvas_ink.primary))
                         .child(heading.to_string()),
                 )
                 .child(
                     div()
                         .font_family(theme::FONT_MONO)
                         .text_size(px(12.0))
-                        .text_color(theme::color(theme::TEXT_SECONDARY))
+                        .text_color(theme::color(canvas_ink.secondary))
                         .child(if clip_count == 1 {
                             "1 clip".to_string()
                         } else {
@@ -320,15 +327,15 @@ fn render_library_header(
                             .h(px(28.0))
                             .px_2p5()
                             .rounded(px(6.0))
-                            .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.16))
+                            .bg(theme::with_alpha(p.accent, 0.16))
                             .border_1()
-                            .border_color(theme::with_alpha(theme::ACCENT_BLUE_TEXT, 0.45))
+                            .border_color(theme::with_alpha(p.accent_text, 0.45))
                             .flex()
                             .items_center()
                             .font_family(theme::FONT_MONO)
                             .text_size(px(11.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                            .text_color(theme::color(p.accent_text))
                             .child(format!("{selected_count} selected")),
                     )
                     .when(selected_count < clip_count, |el| {
@@ -339,15 +346,15 @@ fn render_library_header(
                                 .h(px(28.0))
                                 .px_2p5()
                                 .rounded(px(6.0))
-                                .bg(theme::color(theme::BG_CONTROL))
+                                .bg(theme::color(p.bg_control))
                                 .border_1()
-                                .border_color(theme::color(theme::BORDER_CONTROL))
+                                .border_color(theme::color(p.border_control))
                                 .flex()
                                 .items_center()
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme::color(theme::TEXT_LABEL))
-                                .hover(|s| s.bg(theme::color(theme::BG_CARD)))
+                                .text_color(theme::color(control_ink.label))
+                                .hover(move |s| s.bg(theme::color(p.bg_card)))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.select_all_filtered_clips(window, cx);
                                 }))
@@ -367,17 +374,34 @@ fn render_library_header(
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .when(target_saved, |el| {
+                                let bulk_save_bg =
+                                    theme::blend_over(theme::SAVED_GOLD, p.bg_canvas, 0.18);
+                                let bulk_save_hover_bg =
+                                    theme::blend_over(theme::SAVED_GOLD, p.bg_canvas, 0.28);
+                                let bulk_save_text = theme::ensure_min_contrast(
+                                    canvas_ink.saved_text,
+                                    bulk_save_bg,
+                                    4.5,
+                                );
+                                let bulk_save_hover_text = theme::ensure_min_contrast(
+                                    canvas_ink.saved_text,
+                                    bulk_save_hover_bg,
+                                    4.5,
+                                );
                                 el.bg(theme::with_alpha(theme::SAVED_GOLD, 0.18))
                                     .border_color(theme::color(theme::SAVED_GOLD))
-                                    .text_color(theme::color(theme::SAVED_GOLD_TEXT))
-                                    .hover(|s| s.bg(theme::with_alpha(theme::SAVED_GOLD, 0.28)))
+                                    .text_color(theme::color(bulk_save_text))
+                                    .hover(move |s| {
+                                        s.bg(theme::with_alpha(theme::SAVED_GOLD, 0.28))
+                                            .text_color(theme::color(bulk_save_hover_text))
+                                    })
                                     .child("★ Save")
                             })
                             .when(!target_saved, |el| {
-                                el.bg(theme::color(theme::BG_CONTROL))
-                                    .border_color(theme::color(theme::BORDER_CONTROL))
-                                    .text_color(theme::color(theme::TEXT_LABEL))
-                                    .hover(|s| s.bg(theme::color(theme::BG_CARD)))
+                                el.bg(theme::color(p.bg_control))
+                                    .border_color(theme::color(p.border_control))
+                                    .text_color(theme::color(control_ink.label))
+                                    .hover(move |s| s.bg(theme::color(p.bg_card)))
                                     .child("☆ Unsave")
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -414,15 +438,15 @@ fn render_library_header(
                                 .h(px(28.0))
                                 .px_2p5()
                                 .rounded(px(6.0))
-                                .bg(theme::color(theme::BG_CONTROL))
+                                .bg(theme::color(p.bg_control))
                                 .border_1()
-                                .border_color(theme::color(theme::BORDER_CONTROL))
+                                .border_color(theme::color(p.border_control))
                                 .flex()
                                 .items_center()
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme::color(theme::TEXT_LABEL))
-                                .hover(|s| s.bg(theme::color(theme::BG_CARD)))
+                                .text_color(theme::color(control_ink.label))
+                                .hover(move |s| s.bg(theme::color(p.bg_card)))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.clear_bulk_selection();
                                     cx.notify();
@@ -445,7 +469,7 @@ fn render_library_header(
                                 .items_center()
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::color(theme::TEXT_PRIMARY))
+                                .text_color(gpui::white())
                                 .hover(|s| s.opacity(0.9))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.bulk_delete_selected(cx);
@@ -459,15 +483,15 @@ fn render_library_header(
                                 .h(px(28.0))
                                 .px_2p5()
                                 .rounded(px(6.0))
-                                .bg(theme::color(theme::BG_CONTROL))
+                                .bg(theme::color(p.bg_control))
                                 .border_1()
-                                .border_color(theme::color(theme::BORDER_CONTROL))
+                                .border_color(theme::color(p.border_control))
                                 .flex()
                                 .items_center()
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme::color(theme::TEXT_LABEL))
-                                .hover(|s| s.bg(theme::color(theme::BG_CARD)))
+                                .text_color(theme::color(control_ink.label))
+                                .hover(move |s| s.bg(theme::color(p.bg_card)))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.bulk_delete_confirm = false;
                                     cx.notify();
@@ -490,6 +514,8 @@ pub(crate) fn render_banner(
     message: &str,
     on_dismiss: Option<BannerDismissHandler>,
 ) -> AnyElement {
+    let p = theme::active();
+    let canvas_ink = p.canvas_ink();
     div()
         .id(id)
         .flex_none()
@@ -518,7 +544,7 @@ pub(crate) fn render_banner(
                 .child(
                     div()
                         .text_size(px(12.0))
-                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(theme::color(canvas_ink.primary))
                         .child(message.to_string()),
                 ),
         )
@@ -531,8 +557,8 @@ pub(crate) fn render_banner(
                     .py_0p5()
                     .rounded(px(4.0))
                     .text_size(px(11.0))
-                    .text_color(theme::color(theme::TEXT_SECONDARY))
-                    .hover(|s| s.text_color(theme::color(theme::TEXT_PRIMARY)))
+                    .text_color(theme::color(canvas_ink.secondary))
+                    .hover(move |s| s.text_color(theme::color(canvas_ink.primary)))
                     .on_click(handler)
                     .child("Dismiss"),
             )
@@ -540,19 +566,22 @@ pub(crate) fn render_banner(
         .into_any_element()
 }
 
-fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
-    let active_game = app.filter.active_game().map(str::to_string);
-    let active_game_label = active_game
-        .clone()
-        .unwrap_or_else(|| "All Games".to_string());
+fn render_toolbar(app: &TrophyApp, p: theme::ThemePalette, cx: &mut Context<TrophyApp>) -> AnyElement {
+    let canvas_ink = p.canvas_ink();
+    let sidebar_ink = p.sidebar_ink();
+    let control_ink = p.control_ink();
+    let active_game = app.filter.active_game();
+    let active_game_label = match active_game {
+        Some(name) => gpui::SharedString::from(name.to_string()),
+        None => gpui::SharedString::new_static("All Games"),
+    };
     let sort_label = match app.filter.sort {
         SortOrder::Newest => "Newest",
         SortOrder::Oldest => "Oldest",
         SortOrder::Largest => "Largest",
     };
 
-    let game_options: Vec<String> = app.games.iter().map(|g| g.game_name.clone()).collect();
-    let search_text = app.filter.search.clone();
+    let search_text = app.filter.search.as_str();
     let search_focused = app.search_focused;
     let saved_only = app.filter.saved_only;
     let replay_active = app.status.replay_active;
@@ -563,8 +592,8 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
         .px_6()
         .h(px(56.0))
         .border_b_1()
-        .border_color(theme::color(theme::BORDER_SHELL))
-        .bg(theme::color(theme::BG_CANVAS))
+        .border_color(theme::color(p.border_shell))
+        .bg(theme::color(p.bg_canvas))
         .flex()
         .items_center()
         .gap_2p5()
@@ -578,12 +607,12 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                 .h(px(34.0))
                 .px_3()
                 .rounded(px(6.0))
-                .bg(theme::color(theme::BG_SIDEBAR))
+                .bg(theme::color(p.bg_sidebar))
                 .border_1()
                 .border_color(if search_focused {
-                    theme::color(theme::ACCENT_BLUE_TEXT)
+                    theme::color(p.accent_text_on(p.bg_sidebar))
                 } else {
-                    theme::color(theme::BORDER_CONTROL)
+                    theme::color(p.border_control)
                 })
                 .flex()
                 .items_center()
@@ -604,7 +633,7 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                 .child(
                     div()
                         .text_size(px(12.0))
-                        .text_color(theme::color(theme::TEXT_MUTED))
+                        .text_color(theme::color(sidebar_ink.muted))
                         .child("⌕"),
                 )
                 .when(
@@ -625,10 +654,10 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                                         .text_ellipsis()
                                         .px_1()
                                         .rounded(px(3.0))
-                                        .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.45))
+                                        .bg(theme::with_alpha(p.accent, 0.45))
                                         .text_size(px(12.0))
-                                        .text_color(theme::color(theme::TEXT_PRIMARY))
-                                        .child(search_text.clone()),
+                                        .text_color(theme::color(sidebar_ink.primary))
+                                        .child(search_text.to_string()),
                                 ),
                         )
                     },
@@ -643,20 +672,22 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                                 .text_size(px(12.0))
                                 .text_ellipsis()
                                 .text_color(if search_text.is_empty() {
-                                    theme::color(theme::TEXT_MUTED)
+                                    theme::color(sidebar_ink.muted)
                                 } else {
-                                    theme::color(theme::TEXT_PRIMARY)
+                                    theme::color(sidebar_ink.primary)
                                 })
                                 .child(if search_text.is_empty() {
                                     if search_focused {
-                                        "|".to_string()
+                                        gpui::SharedString::new_static("|")
                                     } else {
-                                        "Search clips, games, notes...".to_string()
+                                        gpui::SharedString::new_static(
+                                            "Search clips, games, notes...",
+                                        )
                                     }
                                 } else if search_focused {
-                                    format!("{search_text}|")
+                                    gpui::SharedString::from(format!("{search_text}|"))
                                 } else {
-                                    search_text.clone()
+                                    gpui::SharedString::from(search_text.to_string())
                                 }),
                         )
                     },
@@ -667,8 +698,8 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                             .id("clear-search-btn")
                             .cursor_pointer()
                             .text_size(px(12.0))
-                            .text_color(theme::color(theme::TEXT_MUTED))
-                            .hover(|s| s.text_color(theme::color(theme::TEXT_PRIMARY)))
+                            .text_color(theme::color(sidebar_ink.muted))
+                            .hover(move |s| s.text_color(theme::color(sidebar_ink.primary)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
@@ -695,19 +726,19 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                         .h(px(34.0))
                         .px_3()
                         .rounded(px(6.0))
-                        .bg(theme::color(theme::BG_CONTROL))
+                        .bg(theme::color(p.bg_control))
                         .border_1()
                         .border_color(if active_game.is_some() {
-                            theme::color(theme::ACCENT_BLUE_TEXT)
+                            theme::color(p.accent_text)
                         } else {
-                            theme::color(theme::BORDER_CONTROL)
+                            theme::color(p.border_control)
                         })
                         .flex()
                         .items_center()
                         .gap_2()
                         .text_size(px(12.0))
-                        .text_color(theme::color(theme::TEXT_LABEL))
-                        .hover(|s| s.bg(theme::color(theme::BG_CARD)))
+                        .text_color(theme::color(control_ink.label))
+                        .hover(move |s| s.bg(theme::color(p.bg_card)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.game_dropdown_open = !this.game_dropdown_open;
                             this.sort_dropdown_open = false;
@@ -717,7 +748,7 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                         .child(
                             div()
                                 .text_size(px(10.0))
-                                .text_color(theme::color(theme::TEXT_MUTED))
+                                .text_color(theme::color(control_ink.muted))
                                 .child("▾"),
                         ),
                 )
@@ -732,9 +763,9 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                                 .min_w(px(180.0))
                                 .py_1()
                                 .rounded(px(6.0))
-                                .bg(theme::color(theme::BG_CARD))
+                                .bg(theme::color(p.bg_card))
                                 .border_1()
-                                .border_color(theme::color(theme::BORDER_CONTROL))
+                                .border_color(theme::color(p.border_control))
                                 .shadow_lg()
                                 .flex()
                                 .flex_col()
@@ -742,6 +773,7 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                                     "game-opt-all",
                                     "All Games",
                                     active_game.is_none(),
+                                    p,
                                     cx.listener(|this, _, _, cx| {
                                         this.filter.select_toolbar_game(None);
                                         this.game_dropdown_open = false;
@@ -750,13 +782,14 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                                         cx.notify();
                                     }),
                                 ))
-                                .children(game_options.into_iter().map(|game| {
-                                    let selected = active_game.as_deref() == Some(&game);
-                                    let click_game = game.clone();
+                                .children(app.games.iter().map(|game| {
+                                    let selected = active_game == Some(game.game_name.as_str());
+                                    let click_game = game.game_name.clone();
                                     dropdown_option(
-                                        format!("game-opt-{game}"),
-                                        &game,
+                                        format!("game-opt-{}", game.game_name),
+                                        &game.game_name,
                                         selected,
+                                        p,
                                         cx.listener(move |this, _, _, cx| {
                                             this.filter
                                                 .select_toolbar_game(Some(click_game.clone()));
@@ -789,13 +822,13 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                 .when(saved_only, |el| {
                     el.bg(theme::with_alpha(theme::SAVED_GOLD, 0.2))
                         .border_color(theme::color(theme::SAVED_GOLD))
-                        .text_color(theme::color(theme::SAVED_GOLD_TEXT))
+                        .text_color(theme::color(canvas_ink.saved_text))
                 })
                 .when(!saved_only, |el| {
-                    el.bg(theme::color(theme::BG_CONTROL))
-                        .border_color(theme::color(theme::BORDER_CONTROL))
-                        .text_color(theme::color(theme::TEXT_LABEL))
-                        .hover(|s| s.bg(theme::color(theme::BG_CARD)))
+                    el.bg(theme::color(p.bg_control))
+                        .border_color(theme::color(p.border_control))
+                        .text_color(theme::color(control_ink.label))
+                        .hover(move |s| s.bg(theme::color(p.bg_card)))
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.filter.saved_only = !this.filter.saved_only;
@@ -816,15 +849,15 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                         .h(px(34.0))
                         .px_3()
                         .rounded(px(6.0))
-                        .bg(theme::color(theme::BG_CONTROL))
+                        .bg(theme::color(p.bg_control))
                         .border_1()
-                        .border_color(theme::color(theme::BORDER_CONTROL))
+                        .border_color(theme::color(p.border_control))
                         .flex()
                         .items_center()
                         .gap_2()
                         .text_size(px(12.0))
-                        .text_color(theme::color(theme::TEXT_LABEL))
-                        .hover(|s| s.bg(theme::color(theme::BG_CARD)))
+                        .text_color(theme::color(control_ink.label))
+                        .hover(move |s| s.bg(theme::color(p.bg_card)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.sort_dropdown_open = !this.sort_dropdown_open;
                             this.game_dropdown_open = false;
@@ -834,7 +867,7 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                         .child(
                             div()
                                 .text_size(px(10.0))
-                                .text_color(theme::color(theme::TEXT_MUTED))
+                                .text_color(theme::color(control_ink.muted))
                                 .child("▾"),
                         ),
                 )
@@ -849,9 +882,9 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                                 .min_w(px(140.0))
                                 .py_1()
                                 .rounded(px(6.0))
-                                .bg(theme::color(theme::BG_CARD))
+                                .bg(theme::color(p.bg_card))
                                 .border_1()
-                                .border_color(theme::color(theme::BORDER_CONTROL))
+                                .border_color(theme::color(p.border_control))
                                 .shadow_lg()
                                 .flex()
                                 .flex_col()
@@ -859,6 +892,7 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                                     "sort-newest",
                                     "Newest",
                                     app.filter.sort == SortOrder::Newest,
+                                    p,
                                     cx.listener(|this, _, _, cx| {
                                         this.filter.sort = SortOrder::Newest;
                                         this.sort_dropdown_open = false;
@@ -871,6 +905,7 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                                     "sort-oldest",
                                     "Oldest",
                                     app.filter.sort == SortOrder::Oldest,
+                                    p,
                                     cx.listener(|this, _, _, cx| {
                                         this.filter.sort = SortOrder::Oldest;
                                         this.sort_dropdown_open = false;
@@ -883,6 +918,7 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                                     "sort-largest",
                                     "Largest",
                                     app.filter.sort == SortOrder::Largest,
+                                    p,
                                     cx.listener(|this, _, _, cx| {
                                         this.filter.sort = SortOrder::Largest;
                                         this.sort_dropdown_open = false;
@@ -906,18 +942,26 @@ fn render_toolbar(app: &TrophyApp, cx: &mut Context<TrophyApp>) -> AnyElement {
                 .h(px(34.0))
                 .px_3p5()
                 .rounded(px(6.0))
-                .bg(if replay_active {
-                    theme::color(theme::ACCENT_BLUE)
-                } else {
-                    theme::with_alpha(theme::ACCENT_BLUE, 0.45)
+                .when(replay_active, |el| {
+                    el.bg(theme::color(p.accent))
+                        .text_color(theme::color(p.on_accent))
+                        .hover(|s| s.opacity(0.9))
+                })
+                .when(!replay_active, |el| {
+                    el.bg(theme::color(p.bg_control))
+                        .border_1()
+                        .border_color(theme::color(p.border_control))
+                        .text_color(theme::color(control_ink.muted))
+                        .hover(move |s| {
+                            s.bg(theme::color(p.bg_card))
+                                .text_color(theme::color(p.card_ink().label))
+                        })
                 })
                 .flex()
                 .items_center()
                 .gap_1p5()
                 .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::color(theme::TEXT_PRIMARY))
-                .hover(|s| s.opacity(0.9))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if !this.status.replay_active {
                         this.status_banner = Some(StatusBanner::notice(
@@ -937,8 +981,11 @@ fn dropdown_option(
     id: impl Into<gpui::ElementId>,
     label: &str,
     selected: bool,
+    p: theme::ThemePalette,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    let card_ink = p.card_ink();
+    let card_accent_text = p.accent_text_on(p.bg_card);
     div()
         .id(id.into())
         .cursor_pointer()
@@ -946,16 +993,16 @@ fn dropdown_option(
         .py_1p5()
         .text_size(px(12.0))
         .text_color(if selected {
-            theme::color(theme::ACCENT_BLUE_TEXT)
+            theme::color(card_accent_text)
         } else {
-            theme::color(theme::TEXT_LABEL)
+            theme::color(card_ink.label)
         })
         .bg(if selected {
-            theme::with_alpha(theme::ACCENT_BLUE, 0.14)
+            theme::with_alpha(p.accent, 0.14)
         } else {
-            theme::with_alpha(theme::BG_CARD, 0.0)
+            theme::with_alpha(p.bg_card, 0.0)
         })
-        .hover(|s| s.bg(theme::color(theme::BG_CONTROL)))
+        .hover(move |s| s.bg(theme::color(p.bg_control)))
         .on_click(on_click)
         .child(label.to_string())
         .into_any_element()
@@ -970,8 +1017,12 @@ fn render_clip_card(
     is_selected: bool,
     is_hovered: bool,
     in_bulk_mode: bool,
+    p: theme::ThemePalette,
     cx: &mut Context<TrophyApp>,
 ) -> AnyElement {
+    let card_ink = p.card_ink();
+    let sidebar_ink = p.sidebar_ink();
+    let viewport_accent_text = p.accent_text_on(p.bg_viewport);
     let clip_id = clip.id;
     let is_saved = clip.is_saved;
     let show_select_circle = in_bulk_mode || is_hovered || is_selected;
@@ -1002,14 +1053,14 @@ fn render_clip_card(
         .size_full()
         .rounded(px(8.0))
         .overflow_hidden()
-        .bg(theme::color(theme::BG_CARD))
+        .bg(theme::color(p.bg_card))
         .border_1()
         .when(is_selected, |el| {
-            el.border_color(theme::color(theme::ACCENT_BLUE_TEXT))
+            el.border_color(theme::color(p.accent_text_on(p.bg_card)))
         })
         .when(!is_selected, |el| {
-            el.border_color(theme::color(theme::BORDER_DIV))
-                .hover(|s| s.border_color(theme::color(theme::BORDER_CONTROL)))
+            el.border_color(theme::color(p.border_div))
+                .hover(move |s| s.border_color(theme::color(p.border_control)))
         })
         .flex()
         .flex_col()
@@ -1038,7 +1089,7 @@ fn render_clip_card(
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .bg(theme::color(theme::BG_VIEWPORT))
+                .bg(theme::color(p.bg_viewport))
                 .overflow_hidden()
                 .when_some(thumb_path, |el, path| {
                     el.child(
@@ -1060,14 +1111,14 @@ fn render_clip_card(
                             .child(
                                 div()
                                     .text_size(px(16.0))
-                                    .text_color(theme::color(theme::TEXT_MUTED))
+                                    .text_color(theme::color(0x9D9D9D))
                                     .child("▶"),
                             )
                             .child(
                                 div()
                                     .font_family(theme::FONT_MONO)
                                     .text_size(px(9.0))
-                                    .text_color(theme::color(theme::TEXT_MUTED))
+                                    .text_color(theme::color(0x9D9D9D))
                                     .child(clip.game_name.clone()),
                             ),
                     )
@@ -1086,13 +1137,13 @@ fn render_clip_card(
                                 .px_1p5()
                                 .py_0p5()
                                 .rounded(px(4.0))
-                                .bg(theme::with_alpha(theme::BG_VIEWPORT, 0.85))
+                                .bg(theme::with_alpha(p.bg_viewport, 0.85))
                                 .border_1()
-                                .border_color(theme::with_alpha(theme::ACCENT_BLUE_TEXT, 0.4))
+                                .border_color(theme::with_alpha(viewport_accent_text, 0.45))
                                 .font_family(theme::FONT_MONO)
                                 .text_size(px(9.0))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                                .text_color(theme::color(viewport_accent_text))
                                 .child(track_badge),
                         )
                         .when(!in_bulk_mode, |el| {
@@ -1110,13 +1161,13 @@ fn render_clip_card(
                                     .when(is_saved, |el| {
                                         el.bg(theme::with_alpha(theme::SAVED_GOLD, 0.9))
                                             .border_color(theme::color(theme::SAVED_GOLD_TEXT))
-                                            .text_color(theme::color(theme::BG_VIEWPORT))
+                                            .text_color(theme::color(p.bg_viewport))
                                             .child("★ SAVED")
                                     })
                                     .when(!is_saved, |el| {
-                                        el.bg(theme::with_alpha(theme::BG_VIEWPORT, 0.82))
-                                            .border_color(theme::color(theme::BORDER_CONTROL))
-                                            .text_color(theme::color(theme::TEXT_LABEL))
+                                        el.bg(theme::with_alpha(p.bg_viewport, 0.82))
+                                            .border_color(theme::with_alpha(0xFFFFFF, 0.25))
+                                            .text_color(gpui::white())
                                             .hover(|s| {
                                                 s.border_color(theme::color(theme::SAVED_GOLD))
                                                     .text_color(theme::color(
@@ -1146,7 +1197,7 @@ fn render_clip_card(
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .bg(theme::with_alpha(theme::SAVED_GOLD, 0.9))
                                     .border_color(theme::color(theme::SAVED_GOLD_TEXT))
-                                    .text_color(theme::color(theme::BG_VIEWPORT))
+                                    .text_color(theme::color(p.bg_viewport))
                                     .child("★ SAVED"),
                             )
                         }),
@@ -1167,19 +1218,19 @@ fn render_clip_card(
                             .items_center()
                             .justify_center()
                             .when(is_selected, |el| {
-                                el.bg(theme::color(theme::ACCENT_BLUE))
-                                    .border_color(theme::color(theme::ACCENT_BLUE_TEXT))
+                                el.bg(theme::color(p.accent))
+                                    .border_color(theme::color(viewport_accent_text))
                                     .text_size(px(11.0))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(theme::color(theme::TEXT_PRIMARY))
+                                    .text_color(theme::color(p.on_accent))
                                     .child("✓")
                             })
                             .when(!is_selected, |el| {
-                                el.bg(theme::with_alpha(theme::BG_VIEWPORT, 0.72))
-                                    .border_color(theme::color(theme::TEXT_PRIMARY))
-                                    .hover(|s| {
-                                        s.border_color(theme::color(theme::ACCENT_BLUE_TEXT))
-                                            .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.25))
+                                el.bg(theme::with_alpha(p.bg_viewport, 0.72))
+                                    .border_color(gpui::white())
+                                    .hover(move |s| {
+                                        s.border_color(theme::color(viewport_accent_text))
+                                            .bg(theme::with_alpha(p.accent, 0.25))
                                     })
                             })
                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -1200,10 +1251,10 @@ fn render_clip_card(
                         .px_1p5()
                         .py_0p5()
                         .rounded(px(4.0))
-                        .bg(theme::with_alpha(theme::BG_VIEWPORT, 0.88))
+                        .bg(theme::with_alpha(p.bg_viewport, 0.88))
                         .font_family(theme::FONT_MONO)
                         .text_size(px(9.0))
-                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(gpui::white())
                         .child(format_duration(clip.duration_secs)),
                 )
                 // Bottom-left live compression status pill
@@ -1222,11 +1273,11 @@ fn render_clip_card(
                             .px_1p5()
                             .py_0p5()
                             .rounded(px(4.0))
-                            .bg(theme::with_alpha(theme::ACCENT_BLUE, 0.9))
+                            .bg(theme::with_alpha(p.accent, 0.9))
                             .font_family(theme::FONT_MONO)
                             .text_size(px(9.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                            .text_color(theme::color(p.on_accent))
                             .child(label),
                     )
                     .child(
@@ -1236,11 +1287,11 @@ fn render_clip_card(
                             .left_0()
                             .right_0()
                             .h(px(3.0))
-                            .bg(theme::with_alpha(theme::BG_VIEWPORT, 0.9))
+                            .bg(theme::with_alpha(p.bg_viewport, 0.9))
                             .child(
                                 div()
                                     .h_full()
-                                    .bg(theme::color(theme::ACCENT_BLUE_TEXT))
+                                    .bg(theme::color(viewport_accent_text))
                                     .w(relative(f32::from(pct.min(100)) / 100.0)),
                             ),
                     )
@@ -1259,7 +1310,7 @@ fn render_clip_card(
                             .font_family(theme::FONT_MONO)
                             .text_size(px(9.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                            .text_color(gpui::white())
                             .child("Compress failed"),
                     )
                 }),
@@ -1284,7 +1335,7 @@ fn render_clip_card(
                         .text_ellipsis()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                        .text_color(theme::color(card_ink.primary))
                         .child(clip.title.clone()),
                 )
                 .child(
@@ -1308,11 +1359,11 @@ fn render_clip_card(
                                         .px_1p5()
                                         .py_0p5()
                                         .rounded(px(4.0))
-                                        .bg(theme::color(theme::BG_SIDEBAR))
+                                        .bg(theme::color(p.bg_sidebar))
                                         .border_1()
-                                        .border_color(theme::color(theme::BORDER_DIV))
+                                        .border_color(theme::color(p.border_div))
                                         .text_size(px(9.0))
-                                        .text_color(theme::color(theme::TEXT_LABEL))
+                                        .text_color(theme::color(sidebar_ink.label))
                                         .text_ellipsis()
                                         .child(clip.game_name.clone()),
                                 )
@@ -1320,7 +1371,7 @@ fn render_clip_card(
                                     div()
                                         .flex_none()
                                         .text_size(px(10.0))
-                                        .text_color(theme::color(theme::TEXT_MUTED))
+                                        .text_color(theme::color(card_ink.muted))
                                         .child(format_relative_time(clip.created_at)),
                                 ),
                         )
@@ -1334,7 +1385,7 @@ fn render_clip_card(
                                     div()
                                         .font_family(theme::FONT_MONO)
                                         .text_size(px(10.0))
-                                        .text_color(theme::color(theme::TEXT_SECONDARY))
+                                        .text_color(theme::color(card_ink.secondary))
                                         .child(format_bytes(clip.size_bytes)),
                                 )
                                 .when_some(savings_label, |el, delta| {
@@ -1352,7 +1403,12 @@ fn render_clip_card(
         .into_any_element()
 }
 
-fn render_empty_state(library_empty: bool, has_active_filters: bool) -> AnyElement {
+fn render_empty_state(
+    library_empty: bool,
+    has_active_filters: bool,
+    p: theme::ThemePalette,
+) -> AnyElement {
+    let card_ink = p.card_ink();
     let (title, body) = if library_empty {
         (
             "No clips yet",
@@ -1371,9 +1427,9 @@ fn render_empty_state(library_empty: bool, has_active_filters: bool) -> AnyEleme
         .w_full()
         .py_16()
         .rounded(px(8.0))
-        .bg(theme::color(theme::BG_CARD))
+        .bg(theme::color(p.bg_card))
         .border_1()
-        .border_color(theme::color(theme::BORDER_DIV))
+        .border_color(theme::color(p.border_div))
         .flex()
         .flex_col()
         .items_center()
@@ -1383,7 +1439,7 @@ fn render_empty_state(library_empty: bool, has_active_filters: bool) -> AnyEleme
             div()
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::color(theme::TEXT_PRIMARY))
+                .text_color(theme::color(card_ink.primary))
                 .child(title),
         )
         .child(
@@ -1391,7 +1447,7 @@ fn render_empty_state(library_empty: bool, has_active_filters: bool) -> AnyEleme
                 .max_w(px(420.0))
                 .text_center()
                 .text_size(px(12.0))
-                .text_color(theme::color(theme::TEXT_SECONDARY))
+                .text_color(theme::color(card_ink.secondary))
                 .child(body),
         )
         .into_any_element()

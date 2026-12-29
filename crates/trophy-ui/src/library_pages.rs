@@ -99,28 +99,49 @@ impl LibraryPageCache {
             .insert(page_index, CachedPage { items, last_used });
     }
 
-    pub fn get_range(
+    /// Ensures all pages overlapping `[start, end)` are loaded and marks them recently used.
+    pub fn ensure_range_loaded(
         &mut self,
         db: &Database,
         query: &ClipQuery,
         start: usize,
         end: usize,
-    ) -> Vec<CachedClipCard> {
+    ) {
         if end <= start {
-            return Vec::new();
+            return;
         }
         let first_page = start / self.page_size;
         let last_page = (end - 1) / self.page_size;
         for page_index in first_page..=last_page {
             self.ensure_page_loaded(db, query, page_index);
         }
+    }
+
+    /// Returns a borrowed reference to a cached item if its page is currently resident.
+    pub fn get_loaded(&self, index: usize) -> Option<&CachedClipCard> {
+        let page_index = index / self.page_size;
+        let offset = index % self.page_size;
+        self.pages
+            .get(&page_index)
+            .and_then(|page| page.items.get(offset))
+    }
+
+    pub fn get_range(
+        &mut self,
+        db: &Database,
+        query: &ClipQuery,
+        start: usize,
+        end: usize,
+    ) -> Vec<&CachedClipCard> {
+        if end <= start {
+            return Vec::new();
+        }
+        self.ensure_range_loaded(db, query, start, end);
 
         let mut out = Vec::with_capacity(end - start);
         for index in start..end {
-            let page_index = index / self.page_size;
-            let offset = index % self.page_size;
-            if let Some(item) = self.pages.get(&page_index).and_then(|p| p.items.get(offset)) {
-                out.push(item.clone());
+            if let Some(item) = self.get_loaded(index) {
+                out.push(item);
             }
         }
         out
@@ -195,10 +216,10 @@ mod tests {
         assert_eq!(slice[0].summary.title, "Clip 9");
         assert_eq!(slice[1].summary.title, "Clip 8");
         assert_eq!(slice[2].summary.title, "Clip 7");
+        let target_id = slice[0].summary.id;
         assert_eq!(cache.cached_page_count(), 2);
 
         // Update clip in place without invalidating.
-        let target_id = slice[0].summary.id;
         cache.update_saved_status(target_id, true);
         cache.update_compression_status(target_id, CompressionStatus::Compressing);
         let updated = cache.get_range(&db, &query, 2, 3);

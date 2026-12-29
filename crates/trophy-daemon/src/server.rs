@@ -711,6 +711,9 @@ impl DaemonState {
             notify_duration_secs,
             notify_on_save,
             chime_on_save,
+            &self.settings.notification_sound_id,
+            self.settings.notification_volume,
+            &self.settings.custom_sounds,
         );
         Ok(())
     }
